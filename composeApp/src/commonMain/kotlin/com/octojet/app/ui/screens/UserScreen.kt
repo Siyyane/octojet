@@ -117,6 +117,14 @@ import org.jetbrains.compose.resources.painterResource
 
 private val UserCyan = Color(0xFF22D3EE)
 
+/** 各平台「生成个人访问令牌」页面；GitHub 会预勾 read:user 并预填用途 */
+private fun tokenPageFor(p: Platform): String = when (p) {
+    Platform.GitHub -> "https://github.com/settings/tokens/new?scopes=read:user&description=OctoJet%20%E7%99%BB%E5%BD%95"
+    Platform.GitLab -> "https://gitlab.com/-/user_settings/personal_access_tokens"
+    Platform.Gitee -> "https://gitee.com/profile/personal_access_tokens"
+    Platform.Guest -> "https://github.com/settings/tokens"
+}
+
 /** 项目主页与发布页 */
 private const val PROJECT_URL = "https://github.com/Siyyane/octojet"
 private const val RELEASE_URL = "https://github.com/Siyyane/octojet/releases/latest"
@@ -692,7 +700,9 @@ private fun LoginSheet(userState: UserState, accent: Color, onDone: (Boolean) ->
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(7.dp))
-                        .clickable { }
+                        .clickable {
+                            com.octojet.app.platform.openUrl(tokenPageFor(platform))
+                        }
                         .padding(horizontal = 2.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
