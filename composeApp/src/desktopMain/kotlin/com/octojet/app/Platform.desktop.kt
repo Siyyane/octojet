@@ -1,0 +1,70 @@
+package com.octojet.app.platform
+
+import com.russhwolf.settings.PreferencesSettings
+import com.russhwolf.settings.Settings
+import java.awt.Desktop
+import java.awt.Toolkit
+import java.awt.datatransfer.DataFlavor
+import java.awt.datatransfer.StringSelection
+import java.io.File
+import java.io.RandomAccessFile
+import java.net.URI
+import java.util.prefs.Preferences
+
+actual fun createPlatformSettings(): Settings = PreferencesSettings(Preferences.userRoot().node("octojet"))
+
+actual fun currentTimeMillis(): Long = System.currentTimeMillis()
+
+actual fun openUrl(url: String) {
+    runCatching { Desktop.getDesktop().browse(URI(url)) }
+}
+
+actual fun copyToClipboard(text: String) {
+    Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
+}
+
+actual fun readClipboard(): String? = runCatching {
+    Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as? String
+}.getOrNull()
+
+actual fun appVersionName(): String = "1.0"
+
+actual fun setSystemBarsAppearance(dark: Boolean) = Unit
+actual fun setStatusBarHidden(hidden: Boolean) = Unit
+
+actual fun downloadDirFor(): String {
+    val dir = File(System.getProperty("user.home"), "Downloads")
+    if (!dir.exists()) dir.mkdirs()
+    return dir.absolutePath
+}
+
+actual fun createDownloadEngine(downloadDir: String, threads: () -> Int): DownloadEngine =
+    KtorDownloadEngine(downloadDir, threads)
+
+actual class DownloadFileSink actual constructor(path: String, append: Boolean) {
+    private val raf = RandomAccessFile(File(path), "rw").apply {
+        if (append) seek(length()) else setLength(0)
+    }
+    actual fun write(bytes: ByteArray) { raf.write(bytes) }
+    actual fun writeAt(offset: Long, bytes: ByteArray) {
+        raf.seek(offset)
+        raf.write(bytes)
+    }
+    actual fun setLength(size: Long) { raf.setLength(size) }
+    actual fun close() { raf.close() }
+}
+
+actual fun joinPath(dir: String, name: String): String = File(dir, name).absolutePath
+actual fun deleteFile(path: String) { runCatching { File(path).delete() } }
+
+actual fun logFileSize(): Long = runCatching {
+    File(System.getProperty("user.home"), "octojet.log").length()
+}.getOrDefault(0L)
+
+actual fun logToFile(message: String) {
+    runCatching {
+        val f = File(System.getProperty("user.home"), "octojet.log")
+        if (f.length() > 240 * 1024) f.delete()
+        f.appendText("${System.currentTimeMillis()} $message\n")
+    }
+}

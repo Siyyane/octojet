@@ -1,0 +1,111 @@
+package com.octojet.app.platform
+
+import com.russhwolf.settings.AppleSettings
+import com.russhwolf.settings.Settings
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.usePinned
+import platform.Foundation.NSBundle
+import platform.Foundation.NSData
+import platform.Foundation.NSDate
+import platform.Foundation.NSDocumentDirectory
+import platform.Foundation.NSFileHandle
+import platform.Foundation.NSFileManager
+import platform.Foundation.NSSearchPathForDirectoriesInDomains
+import platform.Foundation.NSURL
+import platform.Foundation.NSUserDefaults
+import platform.Foundation.NSUserDomainMask
+import platform.UIKit.UIApplication
+import platform.UIKit.UIPasteboard
+
+actual fun createPlatformSettings(): Settings = AppleSettings(NSUserDefaults.standardUserDefaults)
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun currentTimeMillis(): Long =
+    (NSDate().timeIntervalSince1970 * 1000).toLong()
+
+actual fun openUrl(url: String) {
+    val nsUrl = NSURL.URLWithString(url) ?: return
+    UIApplication.sharedApplication.openURL(nsUrl)
+}
+
+actual fun copyToClipboard(text: String) {
+    UIPasteboard.generalPasteboard.string = text
+}
+
+actual fun readClipboard(): String? = UIPasteboard.generalPasteboard.string
+
+actual fun appVersionName(): String =
+    (NSBundle.mainBundle.objectForInfoDictionaryKey("CFBundleShortVersionString") as? String) ?: "1.0"
+
+actual fun setSystemBarsAppearance(dark: Boolean) = Unit
+actual fun setStatusBarHidden(hidden: Boolean) = Unit
+
+actual fun downloadDirFor(): String {
+    val docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, true)
+        .firstOrNull() as? String ?: ""
+    val dir = docs + "/downloads"
+    NSFileManager.defaultManager.createDirectoryAtPath(
+        dir, withIntermediateDirectories = true, attributes = null, error = null
+    )
+    return dir
+}
+
+actual fun createDownloadEngine(downloadDir: String, threads: () -> Int): DownloadEngine =
+    KtorDownloadEngine(downloadDir, threads)
+
+@OptIn(ExperimentalForeignApi::class)
+actual class DownloadFileSink actual constructor(path: String, append: Boolean) {
+    private val handle: NSFileHandle
+
+    init {
+        val fm = NSFileManager.defaultManager
+        if (!append || !fm.fileExistsAtPath(path)) {
+            fm.createFileAtPath(path, contents = null, attributes = null)
+        }
+        handle = NSFileHandle.fileHandleForWritingAtPath(path)!!
+        if (append) handle.seekToEndOfFile() else handle.truncateFileAtOffset(0)
+    }
+
+    actual fun write(bytes: ByteArray) {
+        val data = bytes.usePinned { pinned ->
+            NSData.dataWithBytes(pinned.addressOf(0), bytes.size.toULong())
+        }
+        handle.writeData(data)
+    }
+
+    actual fun writeAt(offset: Long, bytes: ByteArray) {
+        handle.seekToFileOffset(offset.toULong())
+        write(bytes)
+    }
+
+    actual fun setLength(size: Long) {
+        handle.truncateFileAtOffset(size.toULong())
+    }
+
+    actual fun close() { handle.closeFile() }
+}
+
+actual fun joinPath(dir: String, name: String): String = "$dir/$name"
+actual fun deleteFile(path: String) {
+    runCatching { NSFileManager.defaultManager.removeItemAtPath(path, error = null) }
+}
+
+actual fun logFileSize(): Long = 0L
+
+actual fun logToFile(message: String) {
+    runCatching {
+        val docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, true)
+            .firstOrNull() as? String ?: ""
+        val path = docs + "/octojet.log"
+        val fh = NSFileHandle.fileHandleForWritingAtPath(path)
+        if (fh != null) {
+            fh.seekToEndOfFile()
+            val line = "${currentTimeMillis()} $message\n"
+            line.encodeToByteArray().usePinned { pinned ->
+                fh.writeData(NSData.dataWithBytes(pinned.addressOf(0), line.length.toULong()))
+            }
+            fh.closeFile()
+        }
+    }
+}
