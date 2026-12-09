@@ -84,8 +84,8 @@ android {
         applicationId = "com.octojet.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 32
-        versionName = "4.1"
+        versionCode = 1
+        versionName = "1.0"
     }
     packaging {
         resources {

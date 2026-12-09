@@ -116,6 +116,10 @@ import com.octojet.app.resources.donate_qr
 import org.jetbrains.compose.resources.painterResource
 
 private val UserCyan = Color(0xFF22D3EE)
+
+/** 项目主页与发布页 */
+private const val PROJECT_URL = "https://github.com/Siyyane/octojet"
+private const val RELEASE_URL = "https://github.com/Siyyane/octojet/releases/latest"
 private val Amber = Color(0xFFF5B94A)
 private val Green = Color(0xFF4ADE80)
 private val Blue = Color(0xFF7FB2FF)
@@ -361,19 +365,31 @@ fun UserScreen(
                 OctoSection("关于")
                 OctoCard {
                     Column {
-                        OctoRow(Icons.Filled.Link, Blue, Blue.copy(alpha = 0.14f), "项目地址", "尚未上架，暂不可访问", onClick = { onToast("尚未上架") }) {
-                            Box(
-                                Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(7.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
-                            ) {
-                                Text("未上架", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
+                        OctoRow(
+                            Icons.Filled.Link, Blue, Blue.copy(alpha = 0.14f),
+                            "项目地址",
+                            "github.com/Siyyane/octojet",
+                            onClick = {
+                                com.octojet.app.platform.openUrl(PROJECT_URL)
+                                onToast("已在浏览器打开项目主页")
+                            },
+                        ) { Chevron() }
+                        OctoDivider()
+                        OctoRow(
+                            Icons.Filled.FileDownload, Green, Green.copy(alpha = 0.14f),
+                            "最新版本",
+                            "在 GitHub 上查看 Releases",
+                            onClick = {
+                                com.octojet.app.platform.openUrl(RELEASE_URL)
+                                onToast("已在浏览器打开 Releases")
+                            },
+                        ) { Chevron() }
                         OctoDivider()
                         OctoRow(Icons.Filled.HelpOutline, Blue, Blue.copy(alpha = 0.14f), "帮助与反馈", "如何反馈、日志在哪", onClick = { showFeedback = true }) { Chevron() }
                         OctoDivider()
                         OctoRow(Icons.Filled.Storage, Blue, Blue.copy(alpha = 0.14f), "数据与缓存", "搜索缓存、最近搜索、日志", onClick = { showDataCache = true }) { Chevron() }
                         OctoDivider()
-                        OctoRow(Icons.Filled.Sync, Green, Green.copy(alpha = 0.14f), "检查更新", "当前 v2.8", onClick = { onToast("已是最新版本") }) { Chevron() }
+                        OctoRow(Icons.Filled.Sync, Green, Green.copy(alpha = 0.14f), "检查更新", "当前 v" + com.octojet.app.platform.appVersionName(), onClick = { onToast("已是最新版本") }) { Chevron() }
                         OctoDivider()
                         OctoRow(Icons.Filled.FavoriteBorder, Red, Red.copy(alpha = 0.14f), "捐赠支持", "请开发者喝杯咖啡", onClick = { showDonate = true }) { Chevron() }
                     }
@@ -383,7 +399,7 @@ fun UserScreen(
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("OctoJet · GitHub 加速下载", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(3.dp))
-                    Text("v2.8", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("v" + com.octojet.app.platform.appVersionName(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(20.dp))
             }
