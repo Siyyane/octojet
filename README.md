@@ -1,7 +1,4 @@
-# OctoJet（Kotlin Multiplatform 重构版）
-
-GitHub 加速下载器 —— 用 **Kotlin Multiplatform + Compose Multiplatform** 从零重构，
-共享一套 Kotlin 代码，可编译到 **Android / iOS / 桌面(JVM)** 三端。
+# OctoJet github加速搜索下载鸿蒙于一体
 
 ## 技术栈
 
