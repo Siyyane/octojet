@@ -13,16 +13,24 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.octojet.app.models.DownloadTask
 import com.octojet.app.models.TaskStatus
+import com.octojet.app.platform.hasInstallPermission
+import com.octojet.app.platform.openInstallPermissionSettings
 import com.octojet.app.state.DownloadState
+import com.octojet.app.ui.widgets.ConfirmCard
 import com.octojet.app.ui.widgets.fmtBytes
 import com.octojet.app.ui.widgets.fmtSpeed
 
 @Composable
 fun TaskDetailScreen(task: DownloadTask, state: DownloadState) {
+    var askDelete by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             task.filename,
@@ -40,8 +48,26 @@ fun TaskDetailScreen(task: DownloadTask, state: DownloadState) {
                 TaskStatus.Paused -> TextButton(onClick = { state.resume(task.id) }) { Text("继续") }
                 else -> TextButton(onClick = { state.pause(task.id) }) { Text("暂停") }
             }
-            TextButton(onClick = { state.remove(task.id) }) { Text("删除") }
-            if (task.status == TaskStatus.Done) TextButton(onClick = { state.open(task.id) }) { Text("打开") }
+            TextButton(onClick = { askDelete = true }) { Text("删除") }
+            if (task.status == TaskStatus.Done) {
+                val isApk = task.filename.endsWith(".apk", ignoreCase = true)
+                TextButton(onClick = {
+                    if (isApk && !hasInstallPermission()) openInstallPermissionSettings()
+                    else state.open(task.id)
+                }) { Text(if (isApk) "安装" else "打开") }
+            }
         }
+    }
+    if (askDelete) {
+        ConfirmCard(
+            title = "删除文件？",
+            message = "将从 ${com.octojet.app.platform.publicDownloadDirLabel()} 删除「${task.filename}」，此操作不可撤销。",
+            confirmLabel = "删除",
+            onConfirm = {
+                askDelete = false
+                state.remove(task.id)
+            },
+            onDismiss = { askDelete = false },
+        )
     }
 }

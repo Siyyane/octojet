@@ -1,7 +1,6 @@
 package com.octojet.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,8 +14,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,8 +28,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.octojet.app.models.DownloadTask
 import com.octojet.app.models.TaskStatus
+import com.octojet.app.platform.hasInstallPermission
+import com.octojet.app.platform.openInstallPermissionSettings
 import com.octojet.app.state.DownloadState
 import com.octojet.app.ui.theme.LocalAccent
+import com.octojet.app.ui.widgets.ConfirmCard
 import com.octojet.app.ui.widgets.OctoCard
 import com.octojet.app.ui.widgets.fmtBytes
 import com.octojet.app.ui.widgets.fmtSpeed
@@ -48,6 +52,7 @@ internal fun EmptyHint(text: String) {
 @Composable
 internal fun ActiveTaskCard(t: DownloadTask, state: DownloadState) {
     val accent = LocalAccent.current
+    var askDelete by remember { mutableStateOf(false) }
     OctoCard(minHeight = 0.dp) {
         Column(Modifier.padding(11.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -62,7 +67,7 @@ internal fun ActiveTaskCard(t: DownloadTask, state: DownloadState) {
                 if (t.status == TaskStatus.Paused) MiniAction("继续", accent) { state.resume(t.id) }
                 else MiniAction("暂停", accent) { state.pause(t.id) }
                 Spacer(Modifier.width(5.dp))
-                MiniAction("删除", MaterialTheme.colorScheme.error) { state.remove(t.id) }
+                MiniAction("删除", MaterialTheme.colorScheme.error) { askDelete = true }
             }
             Spacer(Modifier.height(7.dp))
             val pct = if (t.size > 0) (t.received.toFloat() / t.size) else 0f
@@ -83,12 +88,25 @@ internal fun ActiveTaskCard(t: DownloadTask, state: DownloadState) {
             )
         }
     }
+    if (askDelete) {
+        ConfirmCard(
+            title = "删除任务？",
+            message = "「${t.filename}」还未下载完成，删除后会同时清理已下载的部分。",
+            confirmLabel = "删除",
+            onConfirm = {
+                askDelete = false
+                state.remove(t.id)
+            },
+            onDismiss = { askDelete = false },
+        )
+    }
 }
 
 @Composable
 internal fun DoneTaskCard(t: DownloadTask, state: DownloadState, onToast: (String) -> Unit) {
-    val showConfirm = remember { mutableStateOf(false) }
-    OctoCard(modifier = Modifier.longPressable { showConfirm.value = true }, minHeight = 52.dp) {
+    var askDelete by remember { mutableStateOf(false) }
+    val isApk = t.filename.endsWith(".apk", ignoreCase = true)
+    OctoCard(minHeight = 52.dp) {
         Row(Modifier.padding(horizontal = 11.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(t.filename, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -98,21 +116,42 @@ internal fun DoneTaskCard(t: DownloadTask, state: DownloadState, onToast: (Strin
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            MiniAction("打开", LocalAccent.current) { state.open(t.id) }
+            MiniAction(
+                if (t.status == TaskStatus.Done) (if (isApk) "安装" else "打开") else "打开",
+                LocalAccent.current,
+            ) { openDownloaded(t, state, isApk, onToast) }
             Spacer(Modifier.width(5.dp))
-            MiniAction("删除", MaterialTheme.colorScheme.error) { state.remove(t.id) }
+            MiniAction("删除", MaterialTheme.colorScheme.error) { askDelete = true }
         }
     }
-    if (showConfirm.value) {
-        showConfirm.value = false
-        state.remove(t.id)
-        onToast("已删除：${t.filename}")
+    if (askDelete) {
+        ConfirmCard(
+            title = "删除文件？",
+            message = "将从 Download/OctoJet 删除「${t.filename}」，此操作不可撤销。",
+            confirmLabel = "删除",
+            onConfirm = {
+                askDelete = false
+                state.remove(t.id)
+                onToast("已删除：${t.filename}")
+            },
+            onDismiss = { askDelete = false },
+        )
     }
 }
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-private fun Modifier.longPressable(onLongPress: () -> Unit): Modifier =
-    this.combinedClickable(onClick = {}, onLongClick = onLongPress)
+/** 打开或安装已下载的文件；APK 首次安装会先引导去开启「安装未知应用」 */
+internal fun openDownloaded(t: DownloadTask, state: DownloadState, isApk: Boolean, onToast: (String) -> Unit) {
+    if (t.status != TaskStatus.Done) {
+        onToast("文件还没下载完成")
+        return
+    }
+    if (isApk && !hasInstallPermission()) {
+        onToast("请允许 OctoJet 安装应用后重试")
+        openInstallPermissionSettings()
+        return
+    }
+    state.open(t.id)
+}
 
 @Composable
 internal fun MiniAction(text: String, color: Color, onClick: () -> Unit) {

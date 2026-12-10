@@ -80,11 +80,56 @@ actual fun appVersionName(): String = runCatching {
 }.getOrElse { "1.0" }
 
 actual fun downloadDirFor(): String {
+    // 下载先写应用私有 staging；成功后再通过 MediaStore 发布到公开 Download/OctoJet。
     val ctx = AppContextHolder.appContext
-    val dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-        ?: File(ctx.filesDir, "downloads")
+    val dir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(ctx.filesDir, "downloads"), "staging")
     if (!dir.exists()) dir.mkdirs()
     return dir.absolutePath
+}
+
+actual fun publicDownloadDirLabel(): String = "/storage/emulated/0/Download/OctoJet"
+
+actual fun publishDownloadedFile(tempPath: String, displayName: String): String? = runCatching {
+    val ctx = AppContextHolder.appContext
+    val source = File(tempPath)
+    if (!source.isFile) return null
+    val resolver = ctx.contentResolver
+    if (android.os.Build.VERSION.SDK_INT < 29) {
+        val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "OctoJet")
+        if (!publicDir.exists() && !publicDir.mkdirs()) throw IllegalStateException("无法创建 Download/OctoJet")
+        val target = File(publicDir, displayName)
+        source.copyTo(target, overwrite = true)
+        source.delete()
+        android.media.MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), arrayOf(mimeTypeFor(displayName)), null)
+        return target.absolutePath
+    }
+    val collection = android.provider.MediaStore.Downloads.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    val values = android.content.ContentValues().apply {
+        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeTypeFor(displayName))
+        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/OctoJet")
+        put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = resolver.insert(collection, values) ?: return null
+    try {
+        resolver.openOutputStream(uri, "w")?.use { output -> source.inputStream().use { it.copyTo(output) } }
+            ?: throw IllegalStateException("无法创建下载文件")
+        val ready = android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }
+        resolver.update(uri, ready, null, null)
+        source.delete()
+        uri.toString()
+    } catch (e: Exception) {
+        runCatching { resolver.delete(uri, null, null) }
+        throw e
+    }
+}.onFailure { logToFile("[publish] failed: ${it.message}") }.getOrNull()
+
+private fun mimeTypeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+    "apk" -> "application/vnd.android.package-archive"
+    "zip" -> "application/zip"
+    "tar" -> "application/x-tar"
+    "gz" -> "application/gzip"
+    else -> "application/octet-stream"
 }
 
 actual fun createDownloadEngine(downloadDir: String, threads: () -> Int): DownloadEngine =
@@ -104,7 +149,15 @@ actual class DownloadFileSink actual constructor(path: String, append: Boolean) 
 }
 
 actual fun joinPath(dir: String, name: String): String = File(dir, name).absolutePath
-actual fun deleteFile(path: String) { runCatching { File(path).delete() } }
+actual fun deleteFile(path: String) {
+    runCatching {
+        if (path.startsWith("content://")) {
+            AppContextHolder.appContext.contentResolver.delete(Uri.parse(path), null, null)
+        } else {
+            File(path).delete()
+        }
+    }
+}
 
 actual fun logFileSize(): Long = runCatching {
     val ctx = AppContextHolder.appContext

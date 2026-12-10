@@ -22,6 +22,8 @@ data class DownloadTask(
     val speed: Long = 0,
     val createdAt: Long = currentTimeMillis(),
     val finishedAt: Long = 0,
+    /** 打开 / 删除用的真实路径：下载中是临时文件，完成后换成公开下载目录里的文件 */
+    val path: String = "",
 )
 
 /** 加速镜像节点 */

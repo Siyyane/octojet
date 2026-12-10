@@ -68,3 +68,20 @@ actual fun logToFile(message: String) {
         f.appendText("${System.currentTimeMillis()} $message\n")
     }
 }
+
+actual fun publicDownloadDirLabel(): String =
+    File(System.getProperty("user.home"), "Downloads").absolutePath
+
+/** 桌面端没有 MediaStore：下载目录本身就是最终目录，不需要搬运 */
+actual fun publishDownloadedFile(tempPath: String, displayName: String): String? {
+    val dir = File(System.getProperty("user.home"), "Downloads")
+    if (!dir.exists()) dir.mkdirs()
+    val source = File(tempPath)
+    val target = File(dir, displayName)
+    if (source.absoluteFile == target.absoluteFile) return target.absolutePath
+    return runCatching {
+        source.copyTo(target, overwrite = true)
+        source.delete()
+        target.absolutePath
+    }.getOrNull()
+}

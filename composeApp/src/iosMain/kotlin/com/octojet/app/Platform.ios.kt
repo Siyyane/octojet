@@ -109,3 +109,8 @@ actual fun logToFile(message: String) {
         }
     }
 }
+
+actual fun publicDownloadDirLabel(): String = "App 文稿/downloads"
+
+/** iOS 沙箱里没有公共下载目录，临时文件就是最终文件 */
+actual fun publishDownloadedFile(tempPath: String, displayName: String): String? = tempPath

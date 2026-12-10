@@ -205,7 +205,11 @@ fun HomeScreen(
 
                 OctoSection("下载记录") {
                     if (state.doneTasks.isNotEmpty()) {
-                        Text("长按可删除", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            "保存于 " + com.octojet.app.platform.publicDownloadDirLabel(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 if (state.doneTasks.isEmpty()) {

@@ -9,3 +9,6 @@ actual fun installOrOpenFile(path: String, isApk: Boolean): Boolean {
         true
     }.getOrElse { false }
 }
+
+actual fun hasInstallPermission(): Boolean = true
+actual fun openInstallPermissionSettings(): Boolean = false

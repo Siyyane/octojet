@@ -63,6 +63,7 @@ class KtorDownloadEngine(
     private fun runDownload(task: DownloadTask) {
         val job = scope.launch {
             val path = joinPath(downloadDir, task.filename)
+            _tasks.update { m -> m[task.id]?.let { m + (task.id to it.copy(path = path)) } ?: m }
             try {
                 val probe = runCatching {
                     client.get(task.url) { header(HttpHeaders.Range, "bytes=0-0") }
@@ -95,6 +96,24 @@ class KtorDownloadEngine(
         }
         jobs[task.id] = job
     }
+
+    /** 下载完成：把临时文件发布到公开下载目录，并把任务指向最终文件 */
+    private fun finish(task: DownloadTask, tempPath: String, received: Long, total: Long) {
+        val finalPath = publishDownloadedFile(tempPath, task.filename) ?: tempPath
+        _tasks.update { m ->
+            m[task.id]?.let {
+                m + (task.id to it.copy(
+                    status = TaskStatus.Done,
+                    received = received,
+                    size = if (total > 0) total else received,
+                    speed = 0,
+                    path = finalPath,
+                    finishedAt = currentTimeMillis(),
+                ))
+            } ?: m
+        }
+    }
+
 
     /** 分段并发下载 */
     private suspend fun downloadSegmented(task: DownloadTask, path: String, total: Long, n: Int) = coroutineScope {
@@ -153,11 +172,7 @@ class KtorDownloadEngine(
             sink.close()
         }
 
-        _tasks.update { m ->
-            m[task.id]?.let {
-                m + (task.id to it.copy(status = TaskStatus.Done, received = total, size = total, speed = 0))
-            } ?: m
-        }
+        finish(task, path, total, total)
     }
 
     /** 单连接流式（不支持 Range 或小文件） */
@@ -193,11 +208,7 @@ class KtorDownloadEngine(
         } finally {
             sink.close()
         }
-        _tasks.update { m ->
-            m[task.id]?.let {
-                m + (task.id to it.copy(status = TaskStatus.Done, received = bytes, size = if (total > 0) total else bytes, speed = 0))
-            } ?: m
-        }
+        finish(task, path, bytes, total)
     }
 
     override suspend fun pause(id: String) {
@@ -216,13 +227,13 @@ class KtorDownloadEngine(
         jobs[id]?.cancel()
         jobs.remove(id)
         val t = _tasks.value[id]
-        if (t != null) runCatching { deleteFile(joinPath(downloadDir, t.filename)) }
+        if (t != null) runCatching { deleteFile(t.path.ifBlank { joinPath(downloadDir, t.filename) }) }
         _tasks.update { it - id }
     }
 
     override fun open(id: String) {
         val t = _tasks.value[id] ?: return
-        val path = joinPath(downloadDir, t.filename)
+        val path = t.path.ifBlank { joinPath(downloadDir, t.filename) }
         val isApk = t.filename.endsWith(".apk", ignoreCase = true)
         if (!installOrOpenFile(path, isApk)) openUrl("file://$path")
     }

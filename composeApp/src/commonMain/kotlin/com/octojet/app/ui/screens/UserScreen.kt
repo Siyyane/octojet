@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Lock
 import com.octojet.app.ReportScrollDepth
 import com.octojet.app.ui.widgets.BottomSheetPanel
+import com.octojet.app.ui.widgets.ConfirmCard
 import com.octojet.app.ui.widgets.FloatingTopSheetPanel
 import com.octojet.app.ui.widgets.GithubMark
 import com.octojet.app.ui.widgets.SegmentedBar
@@ -446,6 +447,7 @@ fun UserScreen(
         if (openDownloads) {
             DownloadsSheet(
                 tasks = doneTasks,
+                state = downloadState,
                 onOpen = { downloadState.open(it) },
                 onRemove = { downloadState.remove(it) },
                 onClose = { openDownloads = false },
@@ -815,15 +817,18 @@ private fun StarredSheet(
 @Composable
 private fun DownloadsSheet(
     tasks: List<com.octojet.app.models.DownloadTask>,
+    state: com.octojet.app.state.DownloadState,
     onOpen: (String) -> Unit,
     onRemove: (String) -> Unit,
     onClose: () -> Unit,
     onToast: (String) -> Unit,
 ) {
     val accent = LocalAccent.current
+    var pendingDelete by remember { mutableStateOf<com.octojet.app.models.DownloadTask?>(null) }
     FloatingTopSheetPanel(
         title = "已下载文件",
-        subtitle = if (tasks.isEmpty()) "还没有完成的任务" else "${tasks.size} 个文件 · 可打开或删除记录",
+        subtitle = if (tasks.isEmpty()) "还没有完成的任务"
+        else "${tasks.size} 个文件 · 保存于 ${com.octojet.app.platform.publicDownloadDirLabel()}",
         heightFraction = 0.55f,
         onDismiss = onClose,
         footer = { SheetGhostButton("关闭", onClose) },
@@ -861,20 +866,29 @@ private fun DownloadsSheet(
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { onOpen(t.id) }
+                            .clickable {
+                                openDownloaded(
+                                    t,
+                                    state,
+                                    t.filename.endsWith(".apk", ignoreCase = true),
+                                    onToast,
+                                )
+                            }
                             .background(accent.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                     ) {
-                        Text("打开", fontSize = 11.sp, color = accent, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (t.filename.endsWith(".apk", ignoreCase = true) && t.status == com.octojet.app.models.TaskStatus.Done) "安装" else "打开",
+                            fontSize = 11.sp,
+                            color = accent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                     Spacer(Modifier.width(5.dp))
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                onRemove(t.id)
-                                onToast("已删除记录")
-                            }
+                            .clickable { pendingDelete = t }
                             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                     ) {
@@ -884,7 +898,21 @@ private fun DownloadsSheet(
             }
         }
     }
+    pendingDelete?.let { t ->
+        ConfirmCard(
+            title = "删除文件？",
+            message = "将从 ${com.octojet.app.platform.publicDownloadDirLabel()} 删除「${t.filename}」，此操作不可撤销。",
+            confirmLabel = "删除",
+            onConfirm = {
+                pendingDelete = null
+                onRemove(t.id)
+                onToast("已删除：${t.filename}")
+            },
+            onDismiss = { pendingDelete = null },
+        )
+    }
 }
+
 
 
 /* ============ 最近搜索 ============ */
