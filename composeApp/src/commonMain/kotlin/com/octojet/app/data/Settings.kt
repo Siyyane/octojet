@@ -102,7 +102,12 @@ class Settings(private val prefs: Settings) {
                 prefs.getStringOrNull(KEY_STARRED) ?: "[]"
             )
         }.getOrElse { emptyList() }
-        set(value) = prefs.putString(KEY_STARRED, Json.encodeToString(value.take(100)))
+        // 缓存写失败不能影响主流程（登出时也会走这里）
+        set(value) {
+            runCatching {
+                prefs.putString(KEY_STARRED, Json.encodeToString(value.take(100)))
+            }
+        }
 
     /** 最近搜索（最多 20 条，最新在前） */
     var recentSearches: List<String>

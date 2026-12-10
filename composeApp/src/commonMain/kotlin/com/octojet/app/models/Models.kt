@@ -91,6 +91,7 @@ enum class Platform(val label: String) {
 }
 
 /** 星标项目 */
+@Serializable
 data class StarredRepo(
     val fullName: String,
     val stars: Long,

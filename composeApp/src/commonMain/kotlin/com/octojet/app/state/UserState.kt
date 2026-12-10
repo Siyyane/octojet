@@ -96,14 +96,19 @@ class UserState(
     }
 
     fun logout() {
-        settings.githubToken = null
-        settings.gitlabToken = null
-        settings.giteeToken = null
-        settings.platform = Platform.Guest
-        settings.cachedLogin = null
-        settings.cachedName = null
-        settings.cachedStarred = emptyList()
+        // 逐个清理本地登录态：任何一项写失败都不该让界面崩掉
+        runCatching {
+            settings.githubToken = null
+            settings.gitlabToken = null
+            settings.giteeToken = null
+            settings.platform = Platform.Guest
+            settings.cachedLogin = null
+            settings.cachedName = null
+            settings.cachedStarred = emptyList()
+        }
         profile = null
         starred = emptyList()
+        error = null
+        loading = false
     }
 }
