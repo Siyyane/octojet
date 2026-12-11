@@ -99,7 +99,6 @@ actual fun publishDownloadedFile(tempPath: String, displayName: String): String?
         if (!publicDir.exists() && !publicDir.mkdirs()) throw IllegalStateException("无法创建 Download/OctoJet")
         val target = File(publicDir, displayName)
         source.copyTo(target, overwrite = true)
-        source.delete()
         android.media.MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), arrayOf(mimeTypeFor(displayName)), null)
         return target.absolutePath
     }
@@ -116,7 +115,6 @@ actual fun publishDownloadedFile(tempPath: String, displayName: String): String?
             ?: throw IllegalStateException("无法创建下载文件")
         val ready = android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }
         resolver.update(uri, ready, null, null)
-        source.delete()
         uri.toString()
     } catch (e: Exception) {
         runCatching { resolver.delete(uri, null, null) }
@@ -136,15 +134,22 @@ actual fun createDownloadEngine(downloadDir: String, threads: () -> Int): Downlo
     KtorDownloadEngine(downloadDir, threads)
 
 actual class DownloadFileSink actual constructor(path: String, append: Boolean) {
-    private val raf = RandomAccessFile(File(path), "rw").apply {
+    private val file = File(path)
+    private val raf = RandomAccessFile(file, "rw").apply {
         if (append) seek(length()) else setLength(0)
     }
     actual fun write(bytes: ByteArray) { raf.write(bytes) }
+    actual fun write(bytes: ByteArray, length: Int) { raf.write(bytes, 0, length) }
     actual fun writeAt(offset: Long, bytes: ByteArray) {
         raf.seek(offset)
         raf.write(bytes)
     }
+    actual fun writeAt(offset: Long, bytes: ByteArray, length: Int) {
+        raf.seek(offset)
+        raf.write(bytes, 0, length)
+    }
     actual fun setLength(size: Long) { raf.setLength(size) }
+    actual fun flush() { raf.fd.sync() }
     actual fun close() { raf.close() }
 }
 

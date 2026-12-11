@@ -43,11 +43,24 @@ fun TaskDetailScreen(task: DownloadTask, state: DownloadState) {
         val pct = if (task.size > 0) (task.received.toFloat() / task.size) else 0f
         LinearProgressIndicator(progress = { pct.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(6.dp))
         Text("${fmtBytes(task.received)} / ${fmtBytes(task.size)} · ${fmtSpeed(task.speed)}")
+        if (task.totalAttempts > 1) {
+            Text(
+                "节点 ${task.attempt}/${task.totalAttempts}，失败会自动换下一个",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (task.status == TaskStatus.Error && task.error.isNotBlank()) {
+            Text(task.error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        } else if (task.note.isNotBlank()) {
+            Text(task.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when (task.status) {
                 TaskStatus.Paused -> TextButton(onClick = { state.resume(task.id) }) { Text("继续") }
                 else -> TextButton(onClick = { state.pause(task.id) }) { Text("暂停") }
             }
+            if (task.status == TaskStatus.Error) TextButton(onClick = { state.resume(task.id) }) { Text("重试") }
             TextButton(onClick = { askDelete = true }) { Text("删除") }
             if (task.status == TaskStatus.Done) {
                 val isApk = task.filename.endsWith(".apk", ignoreCase = true)

@@ -67,20 +67,29 @@ actual class DownloadFileSink actual constructor(path: String, append: Boolean) 
         if (append) handle.seekToEndOfFile() else handle.truncateFileAtOffset(0)
     }
 
-    actual fun write(bytes: ByteArray) {
+    actual fun write(bytes: ByteArray) = write(bytes, bytes.size)
+
+    actual fun write(bytes: ByteArray, length: Int) {
+        if (length <= 0) return
         val data = bytes.usePinned { pinned ->
-            NSData.dataWithBytes(pinned.addressOf(0), bytes.size.toULong())
+            NSData.dataWithBytes(pinned.addressOf(0), length.toULong())
         }
         handle.writeData(data)
     }
 
-    actual fun writeAt(offset: Long, bytes: ByteArray) {
+    actual fun writeAt(offset: Long, bytes: ByteArray) = writeAt(offset, bytes, bytes.size)
+
+    actual fun writeAt(offset: Long, bytes: ByteArray, length: Int) {
         handle.seekToFileOffset(offset.toULong())
-        write(bytes)
+        write(bytes, length)
     }
 
     actual fun setLength(size: Long) {
         handle.truncateFileAtOffset(size.toULong())
+    }
+
+    actual fun flush() {
+        handle.synchronizeFile()
     }
 
     actual fun close() { handle.closeFile() }

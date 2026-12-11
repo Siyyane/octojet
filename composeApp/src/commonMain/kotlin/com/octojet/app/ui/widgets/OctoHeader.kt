@@ -32,7 +32,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.octojet.app.ui.theme.LocalAccent
 
 /** 顶栏按钮的三种视觉：普通 / 主题色强调 / 主操作（实心） */
@@ -60,15 +62,43 @@ fun OctoHeader(
             .padding(
                 start = 14.dp,
                 end = 14.dp,
-                top = if (showIdentity) 12.dp else 10.dp,
-                bottom = if (showIdentity) 12.dp else 4.dp,
+                top = if (showIdentity) 10.dp else 4.dp,
+                bottom = if (showIdentity) 10.dp else 4.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (!showIdentity) {
-            // 只保留右侧操作按钮，标题区留给内容
-            Spacer(Modifier.weight(1f))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 紧凑条：标题压进同一行（不加高度），右侧只放操作按钮。
+            // 之前这里只留按钮、不留标题，整条看着是空的，还平白吃掉一段竖向空间。
+            Row(
+                Modifier.weight(1f).padding(start = 2.dp, end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    title,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        "·",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 5.dp),
+                    )
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 actions.forEach { HeaderActionButton(it) }
             }
             return@Row
@@ -76,7 +106,7 @@ fun OctoHeader(
         // 左侧圆角图标块（带同色柔光）
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(40.dp)
                 .graphicsLayer {
                     shadowElevation = 14.dp.toPx()
                     shape = RoundedCornerShape(14.dp)
@@ -109,7 +139,7 @@ fun OctoHeader(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             actions.forEach { action ->
                 HeaderActionButton(action)
             }
@@ -118,7 +148,7 @@ fun OctoHeader(
 }
 
 @Composable
-private fun HeaderActionButton(action: HeaderAction) {
+private fun HeaderActionButton(action: HeaderAction, size: androidx.compose.ui.unit.Dp = 32.dp) {
     val accent = LocalAccent.current
     val surface = MaterialTheme.colorScheme.surface
     val dark = surface.luminance() < 0.35f
@@ -130,7 +160,7 @@ private fun HeaderActionButton(action: HeaderAction) {
         label = "headerActionScale",
     )
 
-    val shape = RoundedCornerShape(13.dp)
+    val shape = RoundedCornerShape(11.dp)
     val bg = when (action.style) {
         HeaderActionStyle.Primary -> Brush.linearGradient(
             listOf(accent, accent.copy(alpha = 0.78f)),
@@ -159,7 +189,7 @@ private fun HeaderActionButton(action: HeaderAction) {
 
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(size)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -184,7 +214,7 @@ private fun HeaderActionButton(action: HeaderAction) {
             action.icon,
             contentDescription = null,
             tint = tint,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(16.dp),
         )
     }
 }

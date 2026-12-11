@@ -259,11 +259,11 @@ fun App(startTab: Int = 0, skipSplash: Boolean = false) {
                     Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .height(statusTop + 12.dp)
+                        .height(statusTop)
                         .background(
                             Brush.verticalGradient(
                                 0f to MaterialTheme.colorScheme.background,
-                                0.72f to MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                                0.85f to MaterialTheme.colorScheme.background.copy(alpha = 0.9f),
                                 1f to Color.Transparent,
                             ),
                         ),

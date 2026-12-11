@@ -110,16 +110,44 @@ internal fun DoneTaskCard(t: DownloadTask, state: DownloadState, onToast: (Strin
         Row(Modifier.padding(horizontal = 11.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(t.filename, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    fmtBytes(t.received) + " · " + t.mirror,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                val shownBytes = if (t.received > 0) t.received else t.size
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        fmtBytes(shownBytes) + " · " + t.mirror,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (t.verified) {
+                        Spacer(Modifier.width(5.dp))
+                        Text("已校验", style = MaterialTheme.typography.labelSmall, color = LocalAccent.current)
+                    }
+                }
+                if (t.status == TaskStatus.Error && t.error.isNotBlank()) {
+                    Text(
+                        t.error,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (t.note.isNotBlank()) {
+                    Text(
+                        t.note,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            MiniAction(
-                if (t.status == TaskStatus.Done) (if (isApk) "安装" else "打开") else "打开",
-                LocalAccent.current,
-            ) { openDownloaded(t, state, isApk, onToast) }
+            if (t.status == TaskStatus.Error) {
+                MiniAction("重试", LocalAccent.current) { state.resume(t.id) }
+            } else {
+                MiniAction(
+                    if (t.status == TaskStatus.Done) (if (isApk) "安装" else "打开") else "打开",
+                    LocalAccent.current,
+                ) { openDownloaded(t, state, isApk, onToast) }
+            }
             Spacer(Modifier.width(5.dp))
             MiniAction("删除", MaterialTheme.colorScheme.error) { askDelete = true }
         }
@@ -142,8 +170,11 @@ internal fun DoneTaskCard(t: DownloadTask, state: DownloadState, onToast: (Strin
 /** 打开或安装已下载的文件；APK 首次安装会先引导去开启「安装未知应用」 */
 internal fun openDownloaded(t: DownloadTask, state: DownloadState, isApk: Boolean, onToast: (String) -> Unit) {
     if (t.status != TaskStatus.Done) {
-        onToast("文件还没下载完成")
+        onToast(if (t.status == TaskStatus.Error) "这份文件没下成功，点「重试」换节点重新下" else "文件还没下载完成")
         return
+    }
+    if (!t.verified) {
+        onToast("这份文件没过交付校验：${t.note.ifBlank { "结构/长度不符" }}")
     }
     if (isApk && !hasInstallPermission()) {
         onToast("请允许 OctoJet 安装应用后重试")

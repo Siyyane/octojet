@@ -10,6 +10,12 @@ enum class TaskStatus { Queued, Downloading, Paused, Done, Error, Canceled }
 @Serializable
 enum class MirrorState { Ok, Down, Unknown, Off }
 
+/** 一个可下载的来源（节点前缀 + 直链，或直连） */
+data class DownloadSource(
+    val url: String,
+    val mirror: String,
+)
+
 /** 下载任务 */
 data class DownloadTask(
     val id: String,
@@ -17,13 +23,29 @@ data class DownloadTask(
     val url: String,
     val mirror: String = "直连",
     val status: TaskStatus = TaskStatus.Queued,
+    /** GitHub 登记的资产大小；用于收尾断言，0 表示未知 */
     val size: Long = 0,
     val received: Long = 0,
     val speed: Long = 0,
     val createdAt: Long = currentTimeMillis(),
     val finishedAt: Long = 0,
-    /** 打开 / 删除用的真实路径：下载中是临时文件，完成后换成公开下载目录里的文件 */
+    /** 安装 / 打开用的真实路径：应用私有 staging（FileProvider 可读） */
     val path: String = "",
+    /** 发布到系统下载目录后的路径（MediaStore content:// 或文件路径），只用于展示与删除 */
+    val publicPath: String = "",
+    /** 备用来源：当前节点失败后按顺序自动换，最后兜底直连 GitHub */
+    val alternatives: List<DownloadSource> = emptyList(),
+    /** GitHub 资产 digest（sha256），有就强校验 */
+    val sha256: String? = null,
+    /** 交付门禁是否通过 */
+    val verified: Boolean = false,
+    /** 非致命提示，例如「体积与登记值不一致」 */
+    val note: String = "",
+    /** 失败原因（含状态码 / 校验结论），直接给用户看 */
+    val error: String = "",
+    /** 第几个源 / 共几个源 */
+    val attempt: Int = 0,
+    val totalAttempts: Int = 0,
 )
 
 /** 加速镜像节点 */
@@ -47,6 +69,8 @@ data class ReleaseAsset(
     val name: String = "",
     val size: Long = 0,
     val url: String = "",
+    /** GitHub 新接口给的 `digest: sha256:...`，老资产为空 */
+    val sha256: String? = null,
 )
 
 /** 单个 Release */

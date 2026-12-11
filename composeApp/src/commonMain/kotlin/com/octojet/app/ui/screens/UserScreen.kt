@@ -188,7 +188,7 @@ fun UserScreen(
             val pageScroll = rememberScrollState()
             ReportScrollDepth(pageScroll)
             Column(
-                Modifier.verticalScroll(pageScroll).padding(horizontal = 14.dp),
+                Modifier.verticalScroll(pageScroll).padding(start = 14.dp, end = 14.dp, top = 6.dp),
             ) {
                 // 资料卡
                 OctoCard(minHeight = 0.dp) {
@@ -208,7 +208,7 @@ fun UserScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    if (userState.isLoggedIn) (userState.profile?.name?.ifBlank { userState.profile?.login } ?: "") else "未登录",
+                                    userState.displayName(),
                                     fontSize = 19.sp,
                                     fontWeight = FontWeight.Bold,
                                 )

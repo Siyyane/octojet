@@ -123,7 +123,7 @@ fun NodesScreen(
                 Modifier
                     .fillMaxSize()
                     .verticalScroll(pageScroll)
-                    .padding(horizontal = 14.dp),
+                    .padding(start = 14.dp, end = 14.dp, top = 6.dp),
             ) {
                 // 线程数
                 OctoCard {

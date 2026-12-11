@@ -46,11 +46,17 @@ actual class DownloadFileSink actual constructor(path: String, append: Boolean) 
         if (append) seek(length()) else setLength(0)
     }
     actual fun write(bytes: ByteArray) { raf.write(bytes) }
+    actual fun write(bytes: ByteArray, length: Int) { raf.write(bytes, 0, length) }
     actual fun writeAt(offset: Long, bytes: ByteArray) {
         raf.seek(offset)
         raf.write(bytes)
     }
+    actual fun writeAt(offset: Long, bytes: ByteArray, length: Int) {
+        raf.seek(offset)
+        raf.write(bytes, 0, length)
+    }
     actual fun setLength(size: Long) { raf.setLength(size) }
+    actual fun flush() { raf.fd.sync() }
     actual fun close() { raf.close() }
 }
 
@@ -81,7 +87,6 @@ actual fun publishDownloadedFile(tempPath: String, displayName: String): String?
     if (source.absoluteFile == target.absoluteFile) return target.absolutePath
     return runCatching {
         source.copyTo(target, overwrite = true)
-        source.delete()
         target.absolutePath
     }.getOrNull()
 }

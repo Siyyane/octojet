@@ -84,8 +84,8 @@ android {
         applicationId = "com.octojet.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.0.2"
+        versionCode = 6
+        versionName = "1.0.4"
     }
     packaging {
         resources {
@@ -127,5 +127,22 @@ android {
 compose.desktop {
     application {
         mainClass = "com.octojet.app.MainKt"
+    }
+}
+
+/**
+ * 离屏渲染三个页面为 PNG（设计走查用，不参与 APK 打包）。
+ *   ./gradlew :composeApp:renderPreview -Doctojet.previewDir=preview
+ */
+tasks.register<JavaExec>("renderPreview") {
+    group = "verification"
+    description = "把三个页面渲染成 PNG，用于界面走查"
+    dependsOn("desktopMainClasses")
+    val desktopMain = kotlin.jvm("desktop").compilations.getByName("main")
+    mainClass.set("com.octojet.app.PreviewRendererKt")
+    classpath = desktopMain.output.allOutputs + desktopMain.runtimeDependencyFiles
+    jvmArgs("-Djava.awt.headless=true")
+    if (System.getProperty("octojet.previewDir") != null) {
+        systemProperty("octojet.previewDir", System.getProperty("octojet.previewDir"))
     }
 }

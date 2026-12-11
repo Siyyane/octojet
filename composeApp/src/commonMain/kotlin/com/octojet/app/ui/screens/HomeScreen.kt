@@ -169,7 +169,7 @@ fun HomeScreen(
                 Modifier
                     .fillMaxSize()
                     .verticalScroll(pageScroll)
-                    .padding(horizontal = 13.dp),
+                    .padding(start = 13.dp, end = 13.dp, top = 6.dp),
             ) {
                 LinkCard(state, accent, onToast)
                 Spacer(Modifier.height(12.dp))

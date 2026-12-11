@@ -10,7 +10,7 @@ import java.util.prefs.Preferences
 /** 离屏渲染：深浅两套 × 三个页面，输出 PNG 供设计走查（仅桌面调试，不进 Android 包） */
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
-    val outDir = File("/root/workspace/octojet-kmp/preview")
+    val outDir = File(System.getProperty("octojet.previewDir") ?: "preview")
     outDir.mkdirs()
     val prefs = Preferences.userRoot().node("octojet")
     val w = 1080

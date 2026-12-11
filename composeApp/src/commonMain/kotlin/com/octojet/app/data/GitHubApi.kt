@@ -40,18 +40,20 @@ class GitHubApi(
             cjk -> "$raw in:name,description,readme"
             else -> "$raw in:name"
         }
-        val resp: String = client.get("https://api.github.com/search/repositories") {
-            parameter("q", q)
-            parameter("per_page", limit)
-            // 中文走相关度（默认排序），拉丁走星标排序
-            if (!cjk) parameter("sort", "stars")
-            header(HttpHeaders.Accept, "application/vnd.github+json")
-            token()?.let { header(HttpHeaders.Authorization, "Bearer $it") }
-            timeout {
-                requestTimeoutMillis = 9_000
-                connectTimeoutMillis = 6_000
-            }
-        }.body()
+        val resp: String = retrying {
+            client.get("https://api.github.com/search/repositories") {
+                parameter("q", q)
+                parameter("per_page", limit)
+                // 中文走相关度（默认排序），拉丁走星标排序
+                if (!cjk) parameter("sort", "stars")
+                header(HttpHeaders.Accept, "application/vnd.github+json")
+                token()?.let { header(HttpHeaders.Authorization, "Bearer $it") }
+                timeout {
+                    requestTimeoutMillis = 7_000
+                    connectTimeoutMillis = 5_000
+                }
+            }.body()
+        }
         val arr = Json.parseToJsonElement(resp).jsonObject["items"]?.jsonArray ?: return emptyList()
         return arr.mapNotNull {
             val o = it.jsonObject
@@ -63,7 +65,7 @@ class GitHubApi(
 
     suspend fun releaseList(owner: String, repo: String): List<Release> {
         val resp: String = client.get("https://api.github.com/repos/$owner/$repo/releases") {
-            parameter("per_page", 30)
+            parameter("per_page", 12)
             header(HttpHeaders.Accept, "application/vnd.github+json")
             token()?.let { header(HttpHeaders.Authorization, "Bearer $it") }
         }.body()
@@ -76,6 +78,10 @@ class GitHubApi(
                     name = ao["name"]?.jsonPrimitive?.content ?: "",
                     size = ao["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0,
                     url = ao["browser_download_url"]?.jsonPrimitive?.content ?: "",
+                    sha256 = ao["digest"]?.jsonPrimitive?.content
+                        ?.takeIf { it.startsWith("sha256:") }
+                        ?.removePrefix("sha256:")
+                        ?.lowercase(),
                 )
             } ?: emptyList()
             Release(
@@ -219,6 +225,21 @@ class GitHubApi(
                 language = o["language"]?.jsonPrimitive?.content ?: "",
             )
         }
+    }
+
+    /** 网络抖动很常见：失败一次立刻重试一次，比让用户手动重按快 */
+    private suspend fun <T> retrying(times: Int = 2, block: suspend () -> T): T {
+        var last: Throwable? = null
+        for (i in 0 until times) {
+            try {
+                return block()
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                last = e
+                if (i < times - 1) kotlinx.coroutines.delay(300)
+            }
+        }
+        throw last ?: IllegalStateException("请求失败")
     }
 
     private fun token(): String? = settings.githubToken?.takeIf { it.isNotBlank() }

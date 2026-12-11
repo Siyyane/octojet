@@ -40,11 +40,23 @@ class UserState(
         if (!cachedLogin.isNullOrBlank()) {
             profile = UserProfile(
                 login = cachedLogin,
-                name = settings.cachedName ?: cachedLogin,
+                name = settings.cachedName?.takeIf { it.isNotBlank() && !it.equals("null", true) } ?: cachedLogin,
             )
             starred = settings.cachedStarred
         }
         refresh()
+    }
+
+    /**
+     * 展示名。GitHub 的 `name` 允许为 null，接口或缓存里会留下 "null" 字面量，
+     * 直接显示就成了截图里那个 null；这里统一回退到 login。
+     */
+    fun displayName(): String {
+        val p = profile ?: return "未登录"
+        val name = p.name.trim()
+        val login = p.login.trim()
+        val usableName = name.takeIf { it.isNotEmpty() && !it.equals("null", true) && !it.equals("undefined", true) }
+        return usableName ?: login.takeIf { it.isNotEmpty() && !it.equals("null", true) } ?: "未登录"
     }
 
     val platform: Platform get() = settings.platform
