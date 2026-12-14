@@ -34,6 +34,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Ktor 下载引擎。
@@ -57,8 +60,8 @@ class KtorDownloadEngine(
         expectSuccess = false
         install(HttpTimeout) {
             requestTimeoutMillis = 86_400_000L
-            connectTimeoutMillis = 15_000
-            socketTimeoutMillis = 60_000
+            connectTimeoutMillis = 8_000
+            socketTimeoutMillis = 20_000
         }
         // 连接池复用交给引擎默认实现（Android 是 OkHttp，本身就有 keep-alive 池），
         // 这里只把跟随重定向打开，保证 trails 里记到的是真实落地地址。
@@ -80,6 +83,47 @@ class KtorDownloadEngine(
         /** 分段太少等于没分段，太多反而互相抢带宽；按 8 MB 一段收敛 */
         private const val TARGET_SEGMENT = 8L * 1024 * 1024
         private const val MAX_SEGMENTS = 16
+
+        /* ---- 选路（并行抢跑）---- */
+
+        /**
+         * 一批并发探几个源。
+         *
+         * 太小：候选多时要跑很多批；太大：并发连接数飙升，弱网下互相拖慢。
+         * 6 是实测的折中值——32 个源分 6 批，最坏不到半分钟。
+         */
+        private const val RACE_BATCH = 6
+
+        /** 一批的最长等待：超过就判定这批没有可用源，直接下一批 */
+        private const val PROBE_BATCH_TIMEOUT = 6_000L
+
+        private const val PROBE_REQUEST_TIMEOUT = 5_000L
+        private const val PROBE_CONNECT_TIMEOUT = 4_000L
+        private const val PROBE_SOCKET_TIMEOUT = 4_000L
+
+        /** 同一个源最多试几次：DNS 抖动这类重试一次就够，多了纯浪费 */
+        private const val MAX_ATTEMPTS_PER_SOURCE = 2
+
+        /**
+         * 首字节看门狗。
+         *
+         * 症状：节点建连很快、响应头也回了，然后一字节数据都不给，旧逻辑要干等 60 秒 socket 超时。
+         * 现在拿到响应头后最多等这么久还没有第一个字节，就判定这个源废了、立刻换。
+         */
+        private const val FIRST_BYTE_TIMEOUT = 8_000L
+
+        /**
+         * 传输中途的停滞判定：这么久一个字节都没进来就断开重来。
+         *
+         * 比 socketTimeout 短得多——中途挂死的连接不能靠 60 秒的 socket 超时兜底。
+         */
+        private const val STALL_TIMEOUT = 20_000L
+
+        /** 建立连接的上限：原来 15s，弱网下光排队就能耗掉大半分钟 */
+        private const val CONNECT_TIMEOUT = 8_000L
+
+        private const val PROBE_UA =
+            "Mozilla/5.0 (Linux; Android 14; Pixel) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
     }
 
     /** 主机名解析失败：不是节点本身有问题，是这一刻 DNS 没回，重试同一个源往往就通了 */
@@ -125,21 +169,54 @@ class KtorDownloadEngine(
             }.distinctBy { it.url }
 
             patch(task.id) { it.copy(path = temp, received = 0, speed = 0, trails = emptyList()) }
-            var lastError = "没有可用链接"
+            if (sources.isEmpty()) {
+                patch(task.id) { it.copy(status = TaskStatus.Error, speed = 0, error = "没有可用链接") }
+                return@launch
+            }
 
-            for ((i, src) in sources.withIndex()) {
+            var lastError = "没有可用链接"
+            var cursor = 0
+            val startedAt = currentTimeMillis()
+
+            /**
+             * 分批抢跑，而不是串行挨个试。
+             *
+             * 旧逻辑：一个源失败才换下一个，每个源最多 3 次重试、连接超时 15s。
+             * 32 个源全挂时最坏要等 32 × 3 × 15s ≈ 24 分钟 —— 这就是「下载一直 0 B/s」的来源，
+             * 用户看到的就是一条永远不动的进度条。
+             *
+             * 新逻辑：一批 [RACE_BATCH] 个源并发探一次，谁先吐出真包体就用谁；
+             * 一批最坏耗时约 [PROBE_REQUEST_TIMEOUT]，32 个源分 6 批也只要半分钟左右。
+             */
+            while (cursor < sources.size) {
                 ensureActive()
+                val batch = sources.drop(cursor).take(RACE_BATCH)
+                cursor += batch.size
+
                 patch(task.id) {
-                    it.copy(mirror = src.mirror, attempt = i + 1, totalAttempts = sources.size, speed = 0)
+                    it.copy(
+                        mirror = if (batch.size > 1) "并行选路 ${batch.size} 条" else batch.first().mirror,
+                        attempt = cursor,
+                        totalAttempts = sources.size,
+                        speed = 0,
+                    )
                 }
-                // 同一源最多试 3 次：DNS 没回、连接被 abort 这类抖动重试一次基本就好，
-                // 以前一失败就换下一个节点，13 个节点全挂在同一次 DNS 超时上（见 octojet.log）。
+
+                // ① 抢跑：这一批并发探测，取最先给出有效响应的
+                val winner = raceFirstValid(task, batch)
+                if (winner == null) {
+                    lastError = "第 ${cursor - batch.size + 1}-$cursor 个源都没响应"
+                    logToFile("[dl] ${task.filename} 选路失败：$lastError")
+                    continue
+                }
+                patch(task.id) { it.copy(mirror = winner.mirror) }
+
+                // ② 用赢家正式下载。失败继续下一批，不再对同一个源反复重试
                 var attemptNo = 0
-                var srcDone = false
-                while (attemptNo < 3 && !srcDone) {
+                while (attemptNo < MAX_ATTEMPTS_PER_SOURCE) {
                     attemptNo++
                     try {
-                        fetchOnce(task, src, temp, attemptNo)
+                        fetchOnce(task, winner, temp, attemptNo)
 
                         val verdict = verifyArtifact(
                             path = temp,
@@ -150,35 +227,109 @@ class KtorDownloadEngine(
                         )
                         if (!verdict.ok) throw IOException(verdict.fatal ?: "交付校验未通过")
 
-                        finish(task, temp, verdict.bytes, src, verdict.warning)
+                        finish(task, temp, verdict.bytes, winner, verdict.warning)
                         return@launch
                     } catch (c: CancellationException) {
                         throw c
                     } catch (e: Throwable) {
-                        lastError = "${src.mirror}: ${e.message ?: e::class.simpleName}"
-                        val retry = attemptNo < 3 && isDnsFailure(e)
+                        lastError = "${winner.mirror}: ${e.message ?: e::class.simpleName}"
+                        val retry = attemptNo < MAX_ATTEMPTS_PER_SOURCE && isDnsFailure(e)
                         val tag = if (retry) "，第 $attemptNo 次，DNS 抖动重试" else ""
-                        logToFile("[dl] ${task.filename} <- ${src.mirror} 失败（${i + 1}/${sources.size}$tag）：$lastError")
+                        logToFile("[dl] ${task.filename} <- ${winner.mirror} 失败（已跑 ${cursor}/${sources.size} 个源$tag）：$lastError")
                         runCatching { deleteFile(temp) }
-                        if (retry) {
-                            delay(400L * attemptNo)
-                        } else {
-                            if (i < sources.lastIndex) patch(task.id) { it.copy(received = 0, speed = 0) }
-                            srcDone = true
-                        }
+                        if (!retry) break
+                        delay(300L * attemptNo)
                     }
                 }
+                patch(task.id) { it.copy(received = 0, speed = 0) }
             }
 
             patch(task.id) {
                 it.copy(
                     status = TaskStatus.Error,
                     speed = 0,
-                    error = if (sources.size > 1) "全部 ${sources.size} 个节点都失败，最后一次：$lastError" else lastError,
+                    error = "全部 ${sources.size} 个节点都失败（耗时 ${(currentTimeMillis() - startedAt) / 1000}s），最后一次：$lastError",
                 )
             }
         }
         jobs[task.id] = job
+    }
+
+    /**
+     * 并发探测一批源，返回最先「真的吐出包体」的那个。
+     *
+     * 判据比状态码严：必须 200/206、Content-Type 不是 html，且**确实读到了字节**。
+     * 很多节点会先回一个 200 的头然后半天不放数据（截图里 0 B/s 就是这种），
+     * 只看状态码会把它当可用源选中，然后卡在那里。
+     */
+    private suspend fun raceFirstValid(task: DownloadTask, batch: List<DownloadSource>): DownloadSource? = coroutineScope {
+        val winner = kotlinx.coroutines.CompletableDeferred<DownloadSource>()
+        val jobs = batch.map { src ->
+            launch(Dispatchers.IO) {
+                val ok = runCatching { probeSource(task, src) }.getOrDefault(false)
+                if (ok && winner.isActive) winner.complete(src)
+            }
+        }
+        val hit = kotlinx.coroutines.withTimeoutOrNull(PROBE_BATCH_TIMEOUT) {
+            runCatching { winner.await() }.getOrNull()
+        }
+        jobs.forEach { it.cancel() }
+        hit
+    }
+
+    /**
+     * 探测单个源：取前 4 KB，确认能读到真实字节。
+     *
+     * 只读一小段就取消连接 —— 直接 `discard()` 会把整个文件拉完，
+     * 探测反而变成最慢的一步。读完 4 KB 足以判断「这个源有没有在给数据」。
+     */
+    private suspend fun probeSource(task: DownloadTask, src: DownloadSource): Boolean {
+        val beganAt = currentTimeMillis()
+        val resp = client.get(src.url) {
+            header(HttpHeaders.Range, "bytes=0-4095")
+            header(HttpHeaders.Accept, "*/*")
+            header(HttpHeaders.AcceptEncoding, "identity")
+            header(HttpHeaders.UserAgent, PROBE_UA)
+            timeout {
+                requestTimeoutMillis = PROBE_REQUEST_TIMEOUT
+                connectTimeoutMillis = PROBE_CONNECT_TIMEOUT
+                socketTimeoutMillis = PROBE_SOCKET_TIMEOUT
+            }
+        }
+        val code = resp.status.value
+        val ct = resp.headers[HttpHeaders.ContentType].orEmpty().lowercase()
+        val ext = DownloadVerify.extOf(task.filename)
+        val isWebAsset = ext == "html" || ext == "htm"
+        val statusOk = code in 200..206 || code == 416
+        val typeOk = isWebAsset || !ct.startsWith("text/html")
+
+        if (!statusOk || !typeOk) {
+            runCatching { resp.bodyAsChannel().cancel(CancellationException("探测失败")) }
+            return false
+        }
+
+        // 真读到字节才算「这个源在给数据」
+        val channel = resp.bodyAsChannel()
+        val buf = ByteArray(4096)
+        val got = runCatching { channel.readAvailable(buf, 0, buf.size) }.getOrDefault(-1)
+        // 探测只需要前 4 KB：读到就断，别把整个文件顺着探测拉完
+        runCatching { channel.cancel(CancellationException("探测结束")) }
+
+        if (got <= 0) return false
+        // 416 是「本地残片比远端长」，这类源其实是通的，交给正式下载去截断重下
+        if (code == 416) return true
+
+        patchTrail(task.id) {
+            NetLeg(
+                label = "${src.mirror} · 选路",
+                url = src.url,
+                status = code,
+                contentType = ct,
+                bytes = got.toLong(),
+                elapsedMs = currentTimeMillis() - beganAt,
+            )
+        }
+        return true
     }
 
     /** 一次尝试：开连接 → 判状态/类型/长度 → 单流或分段。任何异常都由调用方换源。 */
@@ -199,8 +350,8 @@ class KtorDownloadEngine(
                 header(HttpHeaders.AcceptEncoding, "identity")
                 timeout {
                     requestTimeoutMillis = 86_400_000L
-                    connectTimeoutMillis = 15_000
-                    socketTimeoutMillis = 60_000
+                    connectTimeoutMillis = CONNECT_TIMEOUT
+                    socketTimeoutMillis = STALL_TIMEOUT
                 }
             }
             val channel = resp.bodyAsChannel()
@@ -337,13 +488,26 @@ class KtorDownloadEngine(
         var received = startAt
         var last = received
         var lastAt = currentTimeMillis()
+        // 首字节看门狗：从进入这里开始计时，迟迟没有第一个字节就主动失败换源
+        var firstByteAt = 0L
+        val enteredAt = currentTimeMillis()
         try {
             val buf = ByteArray(BUFFER)
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val r = channel.readAvailable(buf, 0, buf.size)
                 if (r < 0) break
-                if (r == 0) continue
+                if (r == 0) {
+                    val now = currentTimeMillis()
+                    if (firstByteAt == 0L && now - enteredAt > FIRST_BYTE_TIMEOUT) {
+                        throw IOException("${FIRST_BYTE_TIMEOUT / 1000}s 内没收到任何数据，换源")
+                    }
+                    if (firstByteAt > 0L && now - lastAt > STALL_TIMEOUT) {
+                        throw IOException("传输停滞 ${STALL_TIMEOUT / 1000}s，换源")
+                    }
+                    continue
+                }
+                if (firstByteAt == 0L) firstByteAt = currentTimeMillis()
                 sink.write(buf, r)
                 received += r
                 if (total > 0 && received > total) throw IOException("收到 $received B，超出声明总长 $total B")

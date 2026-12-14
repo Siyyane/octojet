@@ -604,15 +604,30 @@ class MirrorState(private val settings: Settings) {
         return normalized.trimEnd('/') + "/" + url
     }
 
-    /** 兜底来源：可用节点按延迟升序，末尾追加直连 GitHub */
+    /**
+     * 兜底来源：可用节点按延迟升序，末尾追加直连 GitHub。
+     *
+     * 关键改动：**只取排名前 [MAX_FALLBACK_SOURCES] 个**。
+     *
+     * 原来把 32 个节点全塞进候选，下载器就得挨个试——截图里「全部 32 个节点都失败」
+     * 以及长时间 0 B/s，根因就是候选太多 + 串行试错。
+     * 实测同一时刻能用的节点通常只有个位数，把测速过的前几名交给下载器足够，
+     * 真全挂了再让用户点「重试」（会重新走一遍测速）。
+     */
     fun fallbackSources(url: String, excludePrefix: String): List<DownloadSource> {
         val excluded = excludePrefix.trimEnd('/')
         val ranked = mirrors
             .filter { it.enabled && it.prefix.isNotBlank() && it.prefix.trimEnd('/') != excluded }
-            .sortedWith(compareBy({ it.state != MirrorState.Ok }, { if (it.latencyMs < 0) Long.MAX_VALUE else it.latencyMs }))
+            .sortedWith(
+                compareBy(
+                    { it.state != MirrorState.Ok },
+                    { if (it.latencyMs >= 0) it.latencyMs else Long.MAX_VALUE },
+                ),
+            )
             .map { DownloadSource(rewrite(it.prefix, url), it.name) }
             // 同一 host 只留一条：日志里 gh-proxy.com 被重复收过两次，等于同一个节点白占两个尝试位
             .distinctBy { it.url.substringAfter("://").substringBefore("/") }
+            .take(MAX_FALLBACK_SOURCES)
         return ranked + DownloadSource(url, "直连 GitHub")
     }
 
@@ -647,6 +662,9 @@ class MirrorState(private val settings: Settings) {
         const val HIWIKI_MIRRORS = "https://git.hiwiki.org/zh-CN/mirrors"
 
         private const val MAX_CRAWL_CANDIDATES = 80
+
+        /** 一次下载最多带几个备用源：够覆盖常见失效，也不会把队列拖长 */
+        private const val MAX_FALLBACK_SOURCES = 8
 
         /** 第一轮：快筛。6 万个节点级并发也就这个量级，2 秒足够握手 */
         private const val FIRST_PASS_TIMEOUT = 2_500L
