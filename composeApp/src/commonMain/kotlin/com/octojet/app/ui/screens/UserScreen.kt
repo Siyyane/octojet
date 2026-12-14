@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.GridView
@@ -176,7 +177,7 @@ fun UserScreen(
                 subtitle = "本地账号",
                 actions = listOf(
                     HeaderAction(Icons.Filled.Palette, { onOpenPalette() }, HeaderActionStyle.Accent),
-                    HeaderAction(Icons.Filled.DarkMode, {
+                    HeaderAction(if (darkMode) Icons.Filled.DarkMode else Icons.Filled.LightMode, {
                         onToggleDark()
                         onToast(if (darkMode) "已切换到浅色" else "已切换到深色")
                     }),
@@ -187,8 +188,13 @@ fun UserScreen(
 
             val pageScroll = rememberScrollState()
             ReportScrollDepth(pageScroll)
+            // fillMaxSize 让滚动区铺满：内容不满一屏时底部也不会露出一条背景色带，
+            // 与节点页、下载页的观感保持一致
             Column(
-                Modifier.verticalScroll(pageScroll).padding(start = 14.dp, end = 14.dp, top = 6.dp),
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(pageScroll)
+                    .padding(start = 14.dp, end = 14.dp, top = 6.dp),
             ) {
                 // 资料卡
                 OctoCard(minHeight = 0.dp) {
@@ -404,7 +410,7 @@ fun UserScreen(
                     }
                 }
 
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(com.octojet.app.ui.widgets.ContentBottomInset))
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("OctoJet · GitHub 加速下载", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(3.dp))

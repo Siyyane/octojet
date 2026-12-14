@@ -100,6 +100,10 @@ actual fun deleteFile(path: String) {
     runCatching { NSFileManager.defaultManager.removeItemAtPath(path, error = null) }
 }
 
+actual fun migrateLegacyLog() = Unit
+
+actual fun publishLogToPublic(): String? = null
+
 actual fun logFileSize(): Long = 0L
 
 actual fun logToFile(message: String) {
@@ -107,10 +111,16 @@ actual fun logToFile(message: String) {
         val docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, true)
             .firstOrNull() as? String ?: ""
         val path = docs + "/octojet.log"
-        val fh = NSFileHandle.fileHandleForWritingAtPath(path)
+        val fh = NSFileHandle.fileHandleForWritingAtPath(path) ?: NSFileHandle.fileHandleForWritingAtPath(path)
         if (fh != null) {
             fh.seekToEndOfFile()
-            val line = "${currentTimeMillis()} $message\n"
+            // 与 Android / 桌面同一套：可读时间 + 等级 + tag
+            val fmt = NSDateFormatter().apply {
+                dateFormat = "HH:mm:ss.SSS"
+                setTimeZone(NSTimeZone.defaultTimeZone)
+            }
+            val (level, text) = LogFormat.body(message)
+            val line = "${fmt.stringFromDate(NSDate())} ${level.mark} $text\n"
             line.encodeToByteArray().usePinned { pinned ->
                 fh.writeData(NSData.dataWithBytes(pinned.addressOf(0), line.length.toULong()))
             }

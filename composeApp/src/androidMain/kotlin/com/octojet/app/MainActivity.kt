@@ -5,23 +5,25 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import com.octojet.app.platform.AppContextHolder
 import com.octojet.app.platform.logToFile
-import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // 全局崩溃捕获：写 octojet.log，便于排查
+        // 全局崩溃捕获：走 logToFile，落到 OctoJet/logs/octojet.log
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             runCatching {
-                val dir = getExternalFilesDir(null) ?: filesDir
-                val f = File(dir, "octojet.log")
-                f.appendText("${System.currentTimeMillis()} [CRASH] ${thread.name}\n")
-                throwable.stackTrace.forEach { f.appendText("    at $it\n") }
-                f.appendText("\n")
-                // 内部兜底
-                runCatching { File(filesDir, "octojet.log").appendText("${System.currentTimeMillis()} [CRASH] ${thread.name}\n") }
+                // 崩溃块一次写完：标题 + 异常摘要 + 堆栈，方便整段复制
+                val sb = StringBuilder()
+                sb.append("[CRASH] ${thread.name} · ${throwable.javaClass.simpleName}: ${throwable.message ?: "-"}")
+                throwable.stackTrace.take(40).forEach { sb.append("\n    at $it") }
+                throwable.cause?.let { cause ->
+                    sb.append("\nCaused by: ${cause.javaClass.simpleName}: ${cause.message ?: "-"}")
+                    cause.stackTrace.take(20).forEach { sb.append("\n    at $it") }
+                }
+                logToFile(sb.toString())
+                runCatching { com.octojet.app.platform.publishLogToPublic() }
             }
             prev?.uncaughtException(thread, throwable)
         }

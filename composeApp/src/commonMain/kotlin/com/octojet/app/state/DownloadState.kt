@@ -222,7 +222,10 @@ class DownloadState(
             mirror = primary.mirror,
             status = TaskStatus.Queued,
             size = asset.size,
-            alternatives = mirrorState.fallbackSources(asset.url, excludePrefix = mirror?.prefix ?: ""),
+            alternatives = mirrorState.fallbackSources(asset.url, excludePrefix = mirror?.prefix ?: "")
+                // 首选源自身也要从兜底里剔掉：直连 GitHub 时 primary 就是 asset.url，
+                // 不剔会在第一次失败后再用同一个地址重试一遍，白白多等一轮超时
+                .filterNot { it.url == primary.url },
             sha256 = asset.sha256,
         )
         pendingAsset = null

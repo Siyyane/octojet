@@ -8,3 +8,10 @@ captures/
 .externalNativeBuild/
 .cxx/
 xcuserdata/
+
+# 构建产物与临时文件
+*.bak-*
+preview-out*/
+composeApp/build/
+build/
+.kotlin/

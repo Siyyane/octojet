@@ -15,3 +15,32 @@
 # 多平台 settings / 协程反射兜底
 -keep class com.russhwolf.settings.** { *; }
 -keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }
+
+# ---- Compose / Android ViewModel / Activity ----
+-keep class androidx.activity.** { *; }
+-keep class androidx.lifecycle.** { *; }
+-keep class androidx.compose.runtime.** { *; }
+-dontwarn androidx.compose.**
+
+# ---- Ktor / OkHttp ----
+-keep class io.ktor.client.engine.okhttp.** { *; }
+-keep class okhttp3.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+
+# ---- kotlinx.serialization 运行时反射 ----
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+
+# 枚举序列化依赖 valueOf/values，不能被裁掉
+-keepclassmembers enum com.octojet.app.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}

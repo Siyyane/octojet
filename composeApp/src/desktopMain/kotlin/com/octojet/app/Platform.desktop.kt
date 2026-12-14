@@ -63,15 +63,37 @@ actual class DownloadFileSink actual constructor(path: String, append: Boolean) 
 actual fun joinPath(dir: String, name: String): String = File(dir, name).absolutePath
 actual fun deleteFile(path: String) { runCatching { File(path).delete() } }
 
+actual fun migrateLegacyLog() = Unit
+
+actual fun publishLogToPublic(): String? = runCatching {
+    val src = File(System.getProperty("user.home"), "octojet.log")
+    if (!src.exists()) return null
+    val dir = File(System.getProperty("user.home"), "Download/OctoJet/logs").apply { mkdirs() }
+    val target = File(dir, "octojet.log")
+    src.copyTo(target, overwrite = true)
+    target.absolutePath
+}.getOrNull()
+
 actual fun logFileSize(): Long = runCatching {
     File(System.getProperty("user.home"), "octojet.log").length()
 }.getOrDefault(0L)
 
+private var lastDateHeader: String = ""
+
 actual fun logToFile(message: String) {
     runCatching {
         val f = File(System.getProperty("user.home"), "octojet.log")
-        if (f.length() > 240 * 1024) f.delete()
-        f.appendText("${System.currentTimeMillis()} $message\n")
+        val now = java.util.Date()
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(now)
+        val (level, text) = LogFormat.body(message)
+        val rotated = f.length() > 240 * 1024
+        if (rotated) f.delete()
+        if (rotated || day != lastDateHeader || !f.exists() || f.length() == 0L) {
+            lastDateHeader = day
+            f.appendText("\n===== ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(now)} =====\n")
+        }
+        val clock = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(now)
+        f.appendText("$clock ${level.mark} $text\n")
     }
 }
 

@@ -28,8 +28,10 @@ import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.FileDownload
@@ -68,6 +70,7 @@ import com.octojet.app.models.MirrorState
 import com.octojet.app.models.Release
 import com.octojet.app.models.ReleaseAsset
 import com.octojet.app.models.TaskStatus
+import com.octojet.app.platform.copyToClipboard
 import com.octojet.app.platform.readClipboard
 import com.octojet.app.state.DownloadStage
 import com.octojet.app.state.DownloadState
@@ -123,7 +126,7 @@ fun HomeScreen(
             subtitle = "GitHub 加速下载",
             actions = listOf(
                 HeaderAction(Icons.Filled.Palette, { onOpenPalette() }, HeaderActionStyle.Accent),
-                HeaderAction(Icons.Filled.DarkMode, {
+                HeaderAction(if (darkMode) Icons.Filled.DarkMode else Icons.Filled.LightMode, {
                     onToggleDark()
                     onToast(if (darkMode) "已切换到浅色" else "已切换到深色")
                 }),
@@ -181,7 +184,7 @@ fun HomeScreen(
 
                 // 项目详情（同页内联，不跳屏）
                 if (state.stage == DownloadStage.Detail) {
-                    RepoDetail(state, accent, detailBackTick, onBack = { goBackOneLevel() })
+                    RepoDetail(state, accent, detailBackTick, onToast = onToast, onBack = { goBackOneLevel() })
                 }
 
                 // 解析卡 + 节点选择（点包体后出现，都在本页）
@@ -198,7 +201,7 @@ fun HomeScreen(
                     OctoCard(minHeight = 54.dp) { EmptyHint("没有进行中的任务") }
                 } else {
                     state.activeTasks.forEach { t ->
-                        ActiveTaskCard(t, state)
+                        ActiveTaskCard(t, state) { msg -> onToast(msg) }
                         Spacer(Modifier.height(7.dp))
                     }
                 }
@@ -237,7 +240,7 @@ fun HomeScreen(
                         lineHeight = 16.sp,
                     )
                 }
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(com.octojet.app.ui.widgets.ContentBottomInset))
             }
         }
     }
@@ -252,10 +255,30 @@ internal fun LinkCard(state: DownloadState, accent: Color, onToast: (String) -> 
         Column(
             Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
         ) {
-            // 标题 + 右上角 粘贴 / 搜索（小尺寸）
+            // 标题 + 右上角 复制 / 粘贴 / 搜索（小尺寸）
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("粘贴链接或仓库名", fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                 Spacer(Modifier.weight(1f))
+                // 复制当前输入框里的链接（解析出的资产直链会回填到这里）
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            val text = state.input.trim()
+                            if (text.isEmpty()) onToast("输入框是空的") else {
+                                copyToClipboard(text)
+                                onToast("已复制链接")
+                            }
+                        }
+                        .background(accent.copy(alpha = 0.15f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = accent, modifier = Modifier.size(10.dp))
+                    Spacer(Modifier.width(2.dp))
+                    Text("复制", fontSize = 10.sp, fontWeight = FontWeight.Medium, color = accent)
+                }
+                Spacer(Modifier.width(5.dp))
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))

@@ -53,7 +53,7 @@ fun OctoCard(
     val shape = RoundedCornerShape(16.dp)
     val density = LocalDensity.current
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.35f
-    val elevationPx = with(density) { (if (dark) 9.dp else if (material) 18.dp else 11.dp).toPx() }
+    val elevationPx = with(density) { (if (dark) 9.dp else if (material) 26.dp else 11.dp).toPx() }
     val cornerPx = with(density) { 16.dp.toPx() }
     val glowStrength = when {
         dark -> if (material) 0.18f else 0.16f
@@ -122,14 +122,45 @@ fun OctoCard(
                 drawRoundRect(
                     brush = androidx.compose.ui.graphics.Brush.verticalGradient(
                         colors = listOf(
-                            androidx.compose.ui.graphics.Color.White.copy(alpha = if (material) 0.85f else 0.55f),
-                            androidx.compose.ui.graphics.Color.White.copy(alpha = if (material) 0.22f else 0.06f),
+                            androidx.compose.ui.graphics.Color.White.copy(alpha = if (material) 0.95f else 0.55f),
+                            androidx.compose.ui.graphics.Color.White.copy(
+                                alpha = if (material) 0.42f else 0.06f,
+                            ),
                             androidx.compose.ui.graphics.Color.Transparent,
                         ),
-                        endY = size.height * if (material) 0.62f else 0.35f,
+                        endY = size.height * if (material) 0.78f else 0.35f,
                     ),
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx),
                 )
+                // 材质开启时再压一层冷调雾面：浅色纯白卡片会显得「薄」，
+                // 这一层从左上到右下给一点极淡的蓝灰过渡，观感更像玻璃而不是纸
+                if (material) {
+                    drawRoundRect(
+                        brush = androidx.compose.ui.graphics.Brush.linearGradient(
+                            colors = listOf(
+                                androidx.compose.ui.graphics.Color(0xFFF7FAFF).copy(alpha = 0.55f),
+                                androidx.compose.ui.graphics.Color(0xFFEEF3FC).copy(alpha = 0.30f),
+                                androidx.compose.ui.graphics.Color(0xFFE8EEF9).copy(alpha = 0.18f),
+                            ),
+                            start = androidx.compose.ui.geometry.Offset(size.width * 0.1f, 0f),
+                            end = androidx.compose.ui.geometry.Offset(size.width * 0.8f, size.height),
+                        ),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx),
+                    )
+                }
+                // 底部反光：材质开启时多一道极淡的底缘，做出厚度感
+                if (material) {
+                    drawRoundRect(
+                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                            colors = listOf(
+                                androidx.compose.ui.graphics.Color.Transparent,
+                                androidx.compose.ui.graphics.Color.White.copy(alpha = 0.35f),
+                            ),
+                            startY = size.height * 0.88f,
+                        ),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx),
+                    )
+                }
                 // 内描边：1px 白色内衬，材质开启时更清晰
                 drawRoundRect(
                     color = androidx.compose.ui.graphics.Color.White.copy(alpha = if (material) 0.9f else 0.5f),

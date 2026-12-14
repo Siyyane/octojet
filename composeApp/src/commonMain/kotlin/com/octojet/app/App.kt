@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
@@ -55,6 +56,8 @@ import com.octojet.app.platform.createPlatformSettings
 import com.octojet.app.platform.downloadDirFor
 import com.octojet.app.platform.rememberBackgroundBitmap
 import com.octojet.app.platform.logToFile
+import com.octojet.app.platform.migrateLegacyLog
+import com.octojet.app.platform.publishLogToPublic
 import com.octojet.app.platform.setStatusBarHidden
 import com.octojet.app.platform.setSystemBarsAppearance
 import com.octojet.app.resources.ic_octojet
@@ -93,6 +96,11 @@ fun ReportScrollDepth(scrollState: androidx.compose.foundation.ScrollState) {
 @Composable
 fun App(startTab: Int = 0, skipSplash: Boolean = false) {
     remember { logToFile("[app] App() started") }
+    // 把日志同步到公开的 Download/OctoJet/logs，用户能直接在文件管理器里找到
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        runCatching { migrateLegacyLog() }
+        runCatching { publishLogToPublic() }
+    }
     val settings = remember { Settings(createPlatformSettings()) }
     val appState = remember { AppState(settings) }
     val api = remember { GitHubApi.create(settings) }
@@ -105,16 +113,39 @@ fun App(startTab: Int = 0, skipSplash: Boolean = false) {
     var tab by remember { mutableStateOf(Tab.entries.getOrElse(startTab) { Tab.Home }) }
     var showPalette by remember { mutableStateOf(false) }
 
-    // 下滑后隐藏状态栏，回顶恢复
+    // 下滑后状态栏 + 底栏一起收起，上滑或回顶时一起回来
     var scrollDepth by remember { mutableStateOf(0) }
-    var chromeHidden by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(tab) { scrollDepth = 0 }
-    androidx.compose.runtime.LaunchedEffect(scrollDepth, showPalette) {
-        val hide = scrollDepth > 32 && !showPalette
-        if (hide != chromeHidden) {
-            chromeHidden = hide
-            setStatusBarHidden(hide)
+    var wantHidden by remember { mutableStateOf(false) }
+    // 累计同向位移：手指随便划一下就藏起来会很吵，得连续划够一截才认
+    var sameWayRun by remember { mutableStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(tab) { scrollDepth = 0; sameWayRun = 0 }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        var last = 0
+        androidx.compose.runtime.snapshotFlow { scrollDepth }.collect { v ->
+            val delta = v - last
+            last = v
+            // 累积同向位移；方向一变就清零重来
+            sameWayRun = when {
+                delta > 0 -> if (sameWayRun > 0) sameWayRun + delta else delta
+                delta < 0 -> if (sameWayRun < 0) sameWayRun + delta else delta
+                else -> sameWayRun
+            }
+            val hide = when {
+                // 顶部附近永远显示：一上来就藏掉会让人以为没有导航
+                v <= 60 -> false
+                // 连续向下划够 140 px 才藏，划得更久就保持隐藏
+                delta > 0 && sameWayRun >= 140 -> true
+                // 往回划够 48 px 立刻恢复，上滑要灵敏
+                delta < 0 && -sameWayRun >= 48 -> false
+                else -> wantHidden
+            }
+            if (hide != wantHidden) wantHidden = hide
         }
+    }
+    // 配色面板打开时必须能看见系统图标，所以真正生效的显隐是「想藏 && 面板没开」
+    val chromeHidden = wantHidden && !showPalette
+    androidx.compose.runtime.LaunchedEffect(chromeHidden) {
+        setStatusBarHidden(chromeHidden)
     }
 
     // 开屏动画
@@ -184,24 +215,12 @@ fun App(startTab: Int = 0, skipSplash: Boolean = false) {
             androidx.compose.runtime.CompositionLocalProvider(
                 LocalScrollDepthReport provides { depth -> scrollDepth = depth },
             ) {
+            // 底栏是纯叠加层：不占布局高度、不给内容区留内边距。
+            // 只在滚动内容的末尾留一段空白（各页面自己加），这样底栏藏起来时
+            // 屏幕底部就是内容本身，不会有一条永远填不满的空带。
             Scaffold(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                bottomBar = {
-                    if (!keyboardVisible) {
-                        OctoBottomBar(
-                            tabs = listOf(
-                                BottomTab(Tab.Home.label, Icons.Filled.FileDownload),
-                                BottomTab(Tab.Nodes.label, Icons.Filled.Public),
-                                BottomTab(Tab.User.label, Icons.Filled.PersonOutline),
-                            ),
-                            selected = tab.ordinal,
-                            onSelect = { idx -> tab = Tab.entries[idx] },
-                            accent = accent,
-                            modifier = Modifier.navigationBarsPadding(),
-                        )
-                    }
-                },
             ) { padding ->
                 androidx.compose.runtime.CompositionLocalProvider(
                     LocalContentColor provides MaterialTheme.colorScheme.onBackground,
@@ -251,24 +270,33 @@ fun App(startTab: Int = 0, skipSplash: Boolean = false) {
                 }
             }
 
-            // 状态栏渐变遮罩：列表滚到顶部时文字不会和系统图标糊在一起
-            val statusTop = if (chromeHidden) 0.dp
-            else with(density) { WindowInsets.statusBars.getTop(density).toDp() }
-            if (statusTop > 0.dp) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(statusTop)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to MaterialTheme.colorScheme.background,
-                                0.85f to MaterialTheme.colorScheme.background.copy(alpha = 0.9f),
-                                1f to Color.Transparent,
-                            ),
-                        ),
+            // 悬浮底栏：常驻挂载，只切 hidden，键盘收起后能原样回来（不再重播入场动画）
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .then(
+                        if (keyboardVisible) Modifier
+                        else Modifier.navigationBarsPadding()
+                    ),
+            ) {
+                OctoBottomBar(
+                    tabs = listOf(
+                        BottomTab(Tab.Home.label, Icons.Filled.FileDownload),
+                        BottomTab(Tab.Nodes.label, Icons.Filled.Public),
+                        BottomTab(Tab.User.label, Icons.Filled.PersonOutline),
+                    ),
+                    selected = tab.ordinal,
+                    onSelect = { idx -> tab = Tab.entries[idx] },
+                    accent = accent,
+                    hidden = chromeHidden || keyboardVisible,
                 )
             }
+
+            // 状态栏区域：不放任何遮罩。
+            // 之前这里铺了一层 background 实色渐变，而页面底色其实是上面那条
+            // surface→background 的竖渐变，两者对不上就成了一条色带（截图红框处）。
+            // 内容本来就延伸到状态栏下面，图标叠上去即可。
 
             }
 

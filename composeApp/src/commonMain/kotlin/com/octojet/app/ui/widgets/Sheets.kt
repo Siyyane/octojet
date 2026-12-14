@@ -3,6 +3,7 @@ package com.octojet.app.ui.widgets
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import com.octojet.app.ui.theme.LocalAccent
+import com.octojet.app.ui.theme.LocalMaterialEnabled
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.ime
@@ -37,6 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,8 +109,16 @@ fun BottomSheetPanel(
 }
 
 /**
- * 悬浮卡片浮层：顶部位置固定、高度固定。
- * 切换内容 / 弹出键盘时卡片顶边不动，内容在卡片内部滚动。
+ * 悬浮卡片浮层。
+ *
+ * 高度有两种模式：
+ *  - [wrapContent] = true（默认）：**按内容自适应**。内容多高卡片就多高，
+ *    只受 [maxHeightFraction] 封顶，超出才在内部滚动。
+ *    之前是固定 `height(maxSheet)`，内容只有一半时下半截全是空白 ——
+ *    导入节点那个浮层就是「标题 + 两行输入 + 一行说明」却占了 74% 屏高。
+ *  - [wrapContent] = false：固定高度，适合内容本身很长、需要稳定版式的面板。
+ *
+ * 键盘弹起时只整体抬升、不改高度，避免底部闪动。
  */
 @Composable
 fun FloatingTopSheetPanel(
@@ -116,6 +128,7 @@ fun FloatingTopSheetPanel(
     footer: (@Composable () -> Unit)? = null,
     topReserve: androidx.compose.ui.unit.Dp = 64.dp,
     heightFraction: Float = 0.82f,
+    wrapContent: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val density = LocalDensity.current
@@ -129,9 +142,11 @@ fun FloatingTopSheetPanel(
                 .clickable { onDismiss() },
         )
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+            // 上限：既不顶到状态栏，也不超过屏高的一定比例
             val maxSheet = (maxHeight * heightFraction)
                 .coerceAtMost(maxHeight - topInset - 12.dp)
-                .coerceAtLeast(280.dp)
+                // 自适应模式下下限放到很小：内容就两行时不该被撑到 280dp
+                .coerceAtLeast(if (wrapContent) 140.dp else 280.dp)
 
             // 键盘高度：只做整体抬升，不改卡片高度（避免底部闪动）
             val imeBottomPx = WindowInsets.ime.getBottom(density)
@@ -142,9 +157,14 @@ fun FloatingTopSheetPanel(
                 animationSpec = androidx.compose.animation.core.tween(220),
                 label = "sheetLift",
             )
-            // 居中后再按键盘高度上抬，顶部不超过安全区
-            val centeredTop = ((maxHeight - maxSheet) / 2).coerceAtLeast(topInset + 8.dp)
-            val finalTop = (centeredTop - lift).coerceAtLeast(topInset + 8.dp)
+            // 自适应模式贴着上方放：高度随内容变时顶边不动，读起来不跳。
+            // 固定高度模式沿用居中（长内容居中更平衡）。
+            val baseTop = if (wrapContent) {
+                topInset + topReserve.coerceAtMost(36.dp)
+            } else {
+                ((maxHeight - maxSheet) / 2).coerceAtLeast(topInset + 8.dp)
+            }
+            val finalTop = (baseTop - lift).coerceAtLeast(topInset + 8.dp)
 
             Column(
                 Modifier
@@ -152,7 +172,10 @@ fun FloatingTopSheetPanel(
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp)
                     .padding(top = finalTop)
-                    .height(maxSheet)
+                    .then(
+                        if (wrapContent) Modifier.heightIn(max = maxSheet)
+                        else Modifier.height(maxSheet)
+                    )
                     .graphicsLayer {
                         shadowElevation = 26.dp.toPx()
                         shape = RoundedCornerShape(24.dp)
@@ -162,6 +185,24 @@ fun FloatingTopSheetPanel(
                     }
                     .clip(RoundedCornerShape(24.dp))
                     .background(MaterialTheme.colorScheme.surface)
+                    .then(
+                        // 浅色下给浮层加一层顶部亮边 + 冷调雾面，跟卡片材质语言一致
+                        if (LocalMaterialEnabled.current && MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+                            Modifier.drawBehind {
+                                drawRoundRect(
+                                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = 0.9f),
+                                            Color.White.copy(alpha = 0.25f),
+                                            Color.Transparent,
+                                        ),
+                                        endY = size.height * 0.3f,
+                                    ),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(24.dp.toPx()),
+                                )
+                            }
+                        } else Modifier
+                    )
                     .border(
                         1.dp,
                         MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
@@ -191,20 +232,24 @@ fun FloatingTopSheetPanel(
                         lineHeight = 19.sp,
                     )
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(if (wrapContent) 10.dp else 12.dp))
+                // 关键：weight(1f, fill = false)
+                //  - weight 让超高内容在 heightIn 上限内被压缩并触发滚动；
+                //  - fill = false 让内容不足时按实际高度收，不会撑满整张卡片。
+                // 只用 heightIn 而无 weight 时，内容超过上限会直接溢出卡片底部。
                 Column(
                     Modifier
-                        .weight(1f)
+                        .weight(1f, fill = false)
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState()),
                 ) {
                     content()
                 }
                 footer?.let {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     it()
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -219,11 +264,11 @@ fun SheetPrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = M
             .fillMaxWidth()
             .clip(RoundedCornerShape(13.dp))
             .clickable(enabled = enabled) { onClick() }
-            .background(if (enabled) accent else accent.copy(alpha = 0.4f), RoundedCornerShape(13.dp))
-            .padding(vertical = 14.dp),
+            .background(if (enabled) accent else accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+            .padding(vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = Color(0xFF11150A), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Text(text, color = Color(0xFF11150A), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
     }
 }
 
@@ -233,17 +278,17 @@ fun SheetGhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Mod
     Box(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable { onClick() }
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(13.dp))
-            .padding(vertical = 14.dp),
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+            .padding(vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
             color = MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.Medium,
-            fontSize = 15.sp,
+            fontSize = 14.sp,
         )
     }
 }

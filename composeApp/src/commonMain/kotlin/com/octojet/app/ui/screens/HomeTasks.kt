@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.octojet.app.models.DownloadTask
 import com.octojet.app.models.TaskStatus
+import com.octojet.app.platform.copyToClipboard
 import com.octojet.app.platform.hasInstallPermission
 import com.octojet.app.platform.openInstallPermissionSettings
 import com.octojet.app.state.DownloadState
@@ -50,7 +51,7 @@ internal fun EmptyHint(text: String) {
 }
 
 @Composable
-internal fun ActiveTaskCard(t: DownloadTask, state: DownloadState) {
+internal fun ActiveTaskCard(t: DownloadTask, state: DownloadState, onCopyLink: (String) -> Unit = {}) {
     val accent = LocalAccent.current
     var askDelete by remember { mutableStateOf(false) }
     OctoCard(minHeight = 0.dp) {
@@ -81,11 +82,22 @@ internal fun ActiveTaskCard(t: DownloadTask, state: DownloadState) {
                 )
             }
             Spacer(Modifier.height(5.dp))
-            Text(
-                "${fmtBytes(t.received)} / ${fmtBytes(t.size)} · ${fmtSpeed(t.speed)} · ${t.mirror}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${fmtBytes(t.received)} / ${fmtBytes(t.size)} · ${fmtSpeed(t.speed)} · ${t.mirror}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(5.dp))
+                // 复制的是这次下载真正在走的直链（含节点前缀），粘到别处能直接下
+                MiniAction("复制链接", accent) {
+                    copyToClipboard(t.url)
+                    onCopyLink("已复制下载链接")
+                }
+            }
         }
     }
     if (askDelete) {
@@ -116,10 +128,31 @@ internal fun DoneTaskCard(t: DownloadTask, state: DownloadState, onToast: (Strin
                         fmtBytes(shownBytes) + " · " + t.mirror,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (t.verified) {
                         Spacer(Modifier.width(5.dp))
                         Text("已校验", style = MaterialTheme.typography.labelSmall, color = LocalAccent.current)
+                    }
+                    // 复制下载链接：想用别的工具续传、或分享给朋友时直接粘
+                    Spacer(Modifier.width(5.dp))
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .clickable {
+                                copyToClipboard(t.url)
+                                onToast("已复制下载链接")
+                            }
+                            .padding(horizontal = 2.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            "复制链接",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalAccent.current,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
                 }
                 if (t.status == TaskStatus.Error && t.error.isNotBlank()) {

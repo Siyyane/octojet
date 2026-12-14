@@ -47,6 +47,9 @@ kotlin {
             implementation(libs.ktor.serialization.kotlinx.json)
             implementation(libs.ktor.client.logging)
             implementation(libs.multiplatform.settings)
+            // 服务器常常无视 Accept-Encoding 强回 br；Ktor 2.x 只解 gzip/deflate，
+            // 所以这里自己拿 brotli 解码，否则 body 会被当成 UTF-8 读成空串
+            implementation(libs.brotli.dec)
         }
         androidMain.dependencies {
             implementation(libs.androidx.activity.compose)
@@ -84,8 +87,8 @@ android {
         applicationId = "com.octojet.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.0.4"
+        versionCode = 7
+        versionName = "1.0.5"
     }
     packaging {
         resources {
@@ -117,6 +120,26 @@ android {
             )
             signingConfig = signingConfigs.getByName("selfSigned")
         }
+        // debug 也开裁剪：
+        //  1. material-icons-extended 里一万多枚图标，项目实际只引用 35 枚，
+        //     不裁剪时 classes.dex 单个就 43 MB，APK 18 MB，装了还占更多运行时内存；
+        //  2. 调试包和发布包行为一致，测出来的体积和性能才有参考价值。
+        // 保留调试信息但不开 debuggable 以外的额外膨胀。
+        getByName("debug") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            signingConfig = signingConfigs.getByName("selfSigned")
+            isDebuggable = true
+        }
+    }
+
+    // 只打包用得到的 ABI/语言资源，去掉无关的 license 文案
+    androidResources {
+        generateLocaleConfig = false
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11

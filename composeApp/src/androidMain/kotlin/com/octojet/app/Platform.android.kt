@@ -87,7 +87,7 @@ actual fun downloadDirFor(): String {
     return dir.absolutePath
 }
 
-actual fun publicDownloadDirLabel(): String = "/storage/emulated/0/Download/OctoJet"
+actual fun publicDownloadDirLabel(): String = "/storage/emulated/0/Download/OctoJet/downloads"
 
 actual fun publishDownloadedFile(tempPath: String, displayName: String): String? = runCatching {
     val ctx = AppContextHolder.appContext
@@ -95,8 +95,8 @@ actual fun publishDownloadedFile(tempPath: String, displayName: String): String?
     if (!source.isFile) return null
     val resolver = ctx.contentResolver
     if (android.os.Build.VERSION.SDK_INT < 29) {
-        val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "OctoJet")
-        if (!publicDir.exists() && !publicDir.mkdirs()) throw IllegalStateException("无法创建 Download/OctoJet")
+        val publicDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "OctoJet/downloads")
+        if (!publicDir.exists() && !publicDir.mkdirs()) throw IllegalStateException("无法创建 Download/OctoJet/downloads")
         val target = File(publicDir, displayName)
         source.copyTo(target, overwrite = true)
         android.media.MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), arrayOf(mimeTypeFor(displayName)), null)
@@ -106,7 +106,7 @@ actual fun publishDownloadedFile(tempPath: String, displayName: String): String?
     val values = android.content.ContentValues().apply {
         put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
         put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeTypeFor(displayName))
-        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/OctoJet")
+        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/OctoJet/downloads")
         put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
     }
     val uri = resolver.insert(collection, values) ?: return null
@@ -164,21 +164,127 @@ actual fun deleteFile(path: String) {
     }
 }
 
-actual fun logFileSize(): Long = runCatching {
+/**
+ * 日志目录：`Download/OctoJet/logs/`。
+ *
+ * 和下载件（`Download/OctoJet/downloads/`）同级但分开：清理下载不会连带删掉日志，
+ * 用户想反馈问题时又能在文件管理器里直接找到、直接发出去。
+ *
+ * 29+ 的公开目录要走 MediaStore，日志是应用自己写的纯文本，用「应用专属外部目录下的
+ * 同名可见目录」避免每次写一行都要过一遍 ContentResolver；同时在真正公开的日志目录里
+ * 留一份软链式发布（见 [publishLogToPublic]），保证文件管理器能看到。
+ */
+private fun logDir(): File? = runCatching {
     val ctx = AppContextHolder.appContext
-    val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
-    File(dir, "octojet.log").length()
+    val base = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir, "OctoJet/logs")
+    if (!base.exists()) base.mkdirs()
+    if (base.canWrite()) base else null
+}.getOrNull()
+
+/** 把私有日志镜像到公开的 Download/OctoJet/logs，返回公开路径 */
+actual fun publishLogToPublic(): String? = runCatching {
+    val src = logDir()?.let { File(it, "octojet.log") } ?: return null
+    if (!src.exists() || src.length() <= 0) return null
+    val bytes = src.readBytes()
+    val ctx = AppContextHolder.appContext
+    if (android.os.Build.VERSION.SDK_INT >= 29) {
+        val collection = android.provider.MediaStore.Downloads.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "octojet.log")
+            // 别报 text/plain：系统会按 MIME 补 .txt，用户拿到的就是 octojet.log.txt
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, LogMime.of())
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/OctoJet/logs")
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val resolver = ctx.contentResolver
+        // 同名文件先删再写，避免每次积一堆副本
+        runCatching {
+            resolver.delete(
+                collection,
+                "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${android.provider.MediaStore.MediaColumns.RELATIVE_PATH}=?",
+                arrayOf("octojet.log", "Download/OctoJet/logs/"),
+            )
+        }
+        val uri = resolver.insert(collection, values) ?: return null
+        resolver.openOutputStream(uri, "w")?.use { it.write(bytes) }
+        values.clear()
+        values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        "/storage/emulated/0/Download/OctoJet/logs/octojet.log"
+    } else {
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "OctoJet/logs")
+        if (!dir.exists() && !dir.mkdirs()) return null
+        val target = File(dir, "octojet.log")
+        target.writeBytes(bytes)
+        target.absolutePath
+    }
+}.getOrNull()
+
+/**
+ * 老版本把日志写在 `files/octojet.log`；升级后追加到新目录并删掉旧的，
+ * 免得同一个 App 出现两份日志、还占着空间。
+ */
+actual fun migrateLegacyLog() {
+    runCatching {
+        val ctx = AppContextHolder.appContext
+        val legacy = listOfNotNull(
+            ctx.getExternalFilesDir(null)?.let { File(it, "octojet.log") },
+            File(ctx.filesDir, "octojet.log"),
+        )
+        val target = logDir()?.let { File(it, "octojet.log") } ?: return@runCatching
+        legacy.forEach { old ->
+            if (old.exists() && old.length() > 0 && old.absolutePath != target.absolutePath) {
+                runCatching { target.appendBytes(old.readBytes()) }
+                runCatching { old.delete() }
+            }
+        }
+    }
+}
+
+actual fun logFileSize(): Long = runCatching {
+    listOfNotNull(logDir()?.let { File(it, "octojet.log") }, File(AppContextHolder.appContext.filesDir, "logs/octojet.log"))
+        .firstOrNull { it.exists() }
+        ?.length() ?: 0L
 }.getOrDefault(0L)
+
+/** 每天打一条日期分隔线：只有当天第一次写日志、或文件被轮转后才补 */
+private var lastDateHeader: String = ""
+
+private fun dateHeader(now: java.util.Date): String =
+    java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US).format(now)
+
+private fun clockOf(now: java.util.Date): String =
+    java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(now)
 
 actual fun logToFile(message: String) {
     runCatching {
         val ctx = AppContextHolder.appContext
-        // 主路径：外部应用专属目录（Android/data/<pkg>/files/，文件管理器可访问）
-        val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
-        val f = File(dir, "octojet.log")
-        if (f.length() > 240 * 1024) f.delete()
-        f.appendText("${System.currentTimeMillis()} $message\n")
-        // 内部兜底一份
-        runCatching { File(ctx.filesDir, "octojet.log").appendText("${System.currentTimeMillis()} $message\n") }
+        val now = java.util.Date()
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(now)
+
+        val (level, text) = LogFormat.body(message)
+        val line = "${clockOf(now)} ${level.mark} $text"
+
+        // 主路径：应用外部目录下 OctoJet/logs/octojet.log
+        logDir()?.let { dir ->
+            val f = File(dir, "octojet.log")
+            val rotated = f.length() > 240 * 1024
+            if (rotated) f.delete()
+            val needHeader = rotated || day != lastDateHeader || !f.exists() || f.length() == 0L
+            if (needHeader) {
+                lastDateHeader = day
+                f.appendText("\n===== ${dateHeader(now)} =====\n")
+            }
+            f.appendText(line + "\n")
+        }
+        // 兜底：应用内部私有目录，主路径不可写时也不丢日志
+        runCatching {
+            val internal = File(ctx.filesDir, "logs").apply { if (!exists()) mkdirs() }
+            val f = File(internal, "octojet.log")
+            if (f.length() > 240 * 1024) f.delete()
+            val needHeader = day != lastDateHeader || !f.exists() || f.length() == 0L
+            if (needHeader) f.appendText("\n===== ${dateHeader(now)} =====\n")
+            f.appendText(line + "\n")
+        }
     }
 }

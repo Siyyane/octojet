@@ -16,6 +16,23 @@ data class DownloadSource(
     val mirror: String,
 )
 
+/**
+ * 一次取源的网络轨迹：用来把「这个包到底是怎么拿到的」原样摊给用户看。
+ *
+ * [url] 是真正发出去的完整请求地址（节点前缀 + 直链），[finalUrl] 是跟随重定向后的落地地址，
+ * 两者不同就说明中间被跳过一次，这类节点在换源时优先级要降低。
+ */
+data class NetLeg(
+    val label: String = "",
+    val url: String = "",
+    val status: Int = 0,
+    val finalUrl: String = "",
+    val contentType: String = "",
+    val bytes: Long = 0,
+    val elapsedMs: Long = 0,
+    val error: String = "",
+)
+
 /** 下载任务 */
 data class DownloadTask(
     val id: String,
@@ -46,6 +63,8 @@ data class DownloadTask(
     /** 第几个源 / 共几个源 */
     val attempt: Int = 0,
     val totalAttempts: Int = 0,
+    /** 本次下载走过的每一条网络路径（换源、分段、重定向都记一条），用于详情页复制 */
+    val trails: List<NetLeg> = emptyList(),
 )
 
 /** 加速镜像节点 */

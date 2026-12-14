@@ -2,6 +2,7 @@ package com.octojet.app.platform
 
 import com.octojet.app.models.DownloadSource
 import com.octojet.app.models.DownloadTask
+import com.octojet.app.models.NetLeg
 import com.octojet.app.models.TaskStatus
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
@@ -59,6 +60,9 @@ class KtorDownloadEngine(
             connectTimeoutMillis = 15_000
             socketTimeoutMillis = 60_000
         }
+        // 连接池复用交给引擎默认实现（Android 是 OkHttp，本身就有 keep-alive 池），
+        // 这里只把跟随重定向打开，保证 trails 里记到的是真实落地地址。
+        followRedirects = true
     }
 
     private val _tasks = MutableStateFlow<Map<String, DownloadTask>>(emptyMap())
@@ -70,11 +74,31 @@ class KtorDownloadEngine(
     companion object {
         private const val MIN_SEGMENT = 1_048_576L
         private const val BUFFER = 64 * 1024
+        /** 每段先在内存攒 256 KB 再一次进锁落盘 */
+        private const val STAGE = 256 * 1024
         private const val MIN_RESUME = 4096L
+        /** 分段太少等于没分段，太多反而互相抢带宽；按 8 MB 一段收敛 */
+        private const val TARGET_SEGMENT = 8L * 1024 * 1024
+        private const val MAX_SEGMENTS = 16
     }
+
+    /** 主机名解析失败：不是节点本身有问题，是这一刻 DNS 没回，重试同一个源往往就通了 */
+    private fun isDnsFailure(e: Throwable): Boolean =
+        e.message?.contains("resolve host", ignoreCase = true) == true ||
+            e.message?.contains("UnknownHost", ignoreCase = true) == true ||
+            e.message?.contains("Name or service not known", ignoreCase = true) == true
 
     private fun patch(id: String, f: (DownloadTask) -> DownloadTask) {
         _tasks.update { m -> m[id]?.let { m + (id to f(it)) } ?: m }
+    }
+
+    /** 追加一条网络轨迹（最多留 40 条，够看清路径又不至于把任务对象撑大） */
+    private fun patchTrail(id: String, build: (DownloadTask) -> NetLeg?) {
+        _tasks.update { m ->
+            val task = m[id] ?: return@update m
+            val leg = build(task) ?: return@update m
+            m + (id to task.copy(trails = (task.trails + leg).takeLast(40)))
+        }
     }
 
     private fun tempPathOf(task: DownloadTask): String =
@@ -100,7 +124,7 @@ class KtorDownloadEngine(
                 task.alternatives.forEach { if (it.url.startsWith("http")) add(it) }
             }.distinctBy { it.url }
 
-            patch(task.id) { it.copy(path = temp, received = 0, speed = 0) }
+            patch(task.id) { it.copy(path = temp, received = 0, speed = 0, trails = emptyList()) }
             var lastError = "没有可用链接"
 
             for ((i, src) in sources.withIndex()) {
@@ -108,27 +132,41 @@ class KtorDownloadEngine(
                 patch(task.id) {
                     it.copy(mirror = src.mirror, attempt = i + 1, totalAttempts = sources.size, speed = 0)
                 }
-                try {
-                    fetchOnce(task, src, temp)
+                // 同一源最多试 3 次：DNS 没回、连接被 abort 这类抖动重试一次基本就好，
+                // 以前一失败就换下一个节点，13 个节点全挂在同一次 DNS 超时上（见 octojet.log）。
+                var attemptNo = 0
+                var srcDone = false
+                while (attemptNo < 3 && !srcDone) {
+                    attemptNo++
+                    try {
+                        fetchOnce(task, src, temp, attemptNo)
 
-                    val verdict = verifyArtifact(
-                        path = temp,
-                        expectedBytes = task.size.takeIf { it > 0 },
-                        actualSha256 = null,
-                        expectedSha256 = task.sha256,
-                        ext = DownloadVerify.extOf(task.filename),
-                    )
-                    if (!verdict.ok) throw IOException(verdict.fatal ?: "交付校验未通过")
+                        val verdict = verifyArtifact(
+                            path = temp,
+                            expectedBytes = task.size.takeIf { it > 0 },
+                            actualSha256 = null,
+                            expectedSha256 = task.sha256,
+                            ext = DownloadVerify.extOf(task.filename),
+                        )
+                        if (!verdict.ok) throw IOException(verdict.fatal ?: "交付校验未通过")
 
-                    finish(task, temp, verdict.bytes, src, verdict.warning)
-                    return@launch
-                } catch (c: CancellationException) {
-                    throw c
-                } catch (e: Throwable) {
-                    lastError = "${src.mirror}: ${e.message ?: e::class.simpleName}"
-                    logToFile("[dl] ${task.filename} <- ${src.mirror} 失败（${i + 1}/${sources.size}）：$lastError")
-                    runCatching { deleteFile(temp) }
-                    if (i < sources.lastIndex) patch(task.id) { it.copy(received = 0, speed = 0) }
+                        finish(task, temp, verdict.bytes, src, verdict.warning)
+                        return@launch
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (e: Throwable) {
+                        lastError = "${src.mirror}: ${e.message ?: e::class.simpleName}"
+                        val retry = attemptNo < 3 && isDnsFailure(e)
+                        val tag = if (retry) "，第 $attemptNo 次，DNS 抖动重试" else ""
+                        logToFile("[dl] ${task.filename} <- ${src.mirror} 失败（${i + 1}/${sources.size}$tag）：$lastError")
+                        runCatching { deleteFile(temp) }
+                        if (retry) {
+                            delay(400L * attemptNo)
+                        } else {
+                            if (i < sources.lastIndex) patch(task.id) { it.copy(received = 0, speed = 0) }
+                            srcDone = true
+                        }
+                    }
                 }
             }
 
@@ -144,7 +182,7 @@ class KtorDownloadEngine(
     }
 
     /** 一次尝试：开连接 → 判状态/类型/长度 → 单流或分段。任何异常都由调用方换源。 */
-    private suspend fun fetchOnce(task: DownloadTask, src: DownloadSource, temp: String) {
+    private suspend fun fetchOnce(task: DownloadTask, src: DownloadSource, temp: String, attemptNo: Int = 1) {
         var startAt = fileSize(temp).coerceAtLeast(0L)
         if (startAt < MIN_RESUME) { runCatching { deleteFile(temp) }; startAt = 0L }
         val ext = DownloadVerify.extOf(task.filename)
@@ -153,9 +191,12 @@ class KtorDownloadEngine(
         var round = 0
         while (round < 3) {
             round++
+            val beganAt = currentTimeMillis()
             val resp = client.get(src.url) {
                 header(HttpHeaders.Range, "bytes=$startAt-")
                 header(HttpHeaders.Accept, "*/*")
+                // 别让节点自作主张压缩：一旦解码，字节数就和 Content-Length 脱钩，校验全乱
+                header(HttpHeaders.AcceptEncoding, "identity")
                 timeout {
                     requestTimeoutMillis = 86_400_000L
                     connectTimeoutMillis = 15_000
@@ -164,6 +205,22 @@ class KtorDownloadEngine(
             }
             val channel = resp.bodyAsChannel()
             val code = resp.status.value
+            val ct = resp.headers[HttpHeaders.ContentType].orEmpty()
+            val landed = resp.call.request.url.toString()
+
+            // 落地地址和请求地址不一致 = 节点中间跳过一次，这条路径要留痕
+            if (landed != src.url) {
+                patchTrail(task.id) {
+                    NetLeg(
+                        label = if (attemptNo > 1) "${src.mirror} · 第 $attemptNo 次" else src.mirror,
+                        url = src.url,
+                        status = code,
+                        finalUrl = landed,
+                        contentType = ct,
+                        elapsedMs = currentTimeMillis() - beganAt,
+                    )
+                }
+            }
 
             if (code == 416) {                       // 本地残片比远端还长
                 channel.discard()
@@ -173,12 +230,34 @@ class KtorDownloadEngine(
             }
             if (!resp.status.isSuccess()) {
                 val snippet = peek(channel)
+                patchTrail(task.id) {
+                    NetLeg(
+                        label = if (attemptNo > 1) "${src.mirror} · 第 $attemptNo 次" else src.mirror,
+                        url = src.url,
+                        status = code,
+                        finalUrl = landed,
+                        contentType = ct,
+                        elapsedMs = currentTimeMillis() - beganAt,
+                        error = "HTTP $code",
+                    )
+                }
                 throw IOException("HTTP $code${if (snippet.isNotEmpty()) "：$snippet" else ""}")
             }
 
-            val contentType = resp.headers[HttpHeaders.ContentType].orEmpty().lowercase()
+            val contentType = ct.lowercase()
             if (contentType.startsWith("text/html") && !isWebAsset) {
                 val snippet = peek(channel)
+                patchTrail(task.id) {
+                    NetLeg(
+                        label = if (attemptNo > 1) "${src.mirror} · 第 $attemptNo 次" else src.mirror,
+                        url = src.url,
+                        status = code,
+                        finalUrl = landed,
+                        contentType = ct,
+                        elapsedMs = currentTimeMillis() - beganAt,
+                        error = "回的是网页不是包体",
+                    )
+                }
                 throw IOException("节点回了网页而不是包体${if (snippet.isNotEmpty()) "：$snippet" else ""}")
             }
 
@@ -203,7 +282,19 @@ class KtorDownloadEngine(
                 }
             }
 
-            val workers = threads().coerceIn(1, 16)
+            val workers = segmentCount(total)
+            patchTrail(task.id) {
+                NetLeg(
+                    label = if (attemptNo > 1) "${src.mirror} · 第 $attemptNo 次" else src.mirror,
+                    url = src.url,
+                    status = code,
+                    finalUrl = landed,
+                    contentType = ct,
+                    bytes = total.coerceAtLeast(0L),
+                    elapsedMs = currentTimeMillis() - beganAt,
+                )
+            }
+
             if (code == 206 && startAt == 0L && total > MIN_SEGMENT && workers > 1) {
                 // 已经握着一个从 0 开始的连接，直接拿它当第 1 段，别再 discard 白下一次整包
                 downloadSegmented(task, src, temp, total, workers, channel)
@@ -214,6 +305,18 @@ class KtorDownloadEngine(
             return
         }
         throw IOException("服务端 Range 反复对不上，已重试 3 次")
+    }
+
+    /**
+     * 分段数：不是「线程数越大越快」。
+     *
+     * 16 个连接抢同一条 TLS 会话/同一个节点的出口带宽，握手和慢启动的固定开销比省下的还多；
+     * 按 8 MB 一段算，再受用户设置的线程数封顶，小包自动退回单连接。
+     */
+    private fun segmentCount(total: Long): Int {
+        if (total <= MIN_SEGMENT) return 1
+        val bySize = (total / TARGET_SEGMENT).toInt().coerceAtLeast(1)
+        return minOf(bySize, threads().coerceIn(1, MAX_SEGMENTS), MAX_SEGMENTS)
     }
 
     private suspend fun peek(channel: ByteReadChannel): String {
@@ -331,6 +434,7 @@ class KtorDownloadEngine(
         val resp = client.get(src.url) {
             header(HttpHeaders.Range, "bytes=$start-$end")
             header(HttpHeaders.Accept, "*/*")
+            header(HttpHeaders.AcceptEncoding, "identity")
             timeout {
                 requestTimeoutMillis = 86_400_000L
                 socketTimeoutMillis = 60_000
@@ -349,7 +453,12 @@ class KtorDownloadEngine(
         consumeSegment(channel, sink, mutex, got, index, start, end)
     }
 
-    /** 把一条已校验过起点和状态的连接读完，按区间写入 */
+    /**
+     * 把一条已校验过起点和状态的连接读完，按区间写入。
+     *
+     * 每段先在本地攒满 [STAGE] 再一次性进锁写盘：原来每读 64 KB 就抢一次互斥锁 + 一次 seek，
+     * 16 段并发时锁上排队的时间比从网络读还长，速度反而被自己的锁拖死。
+     */
     private suspend fun consumeSegment(
         channel: ByteReadChannel,
         sink: DownloadFileSink,
@@ -362,17 +471,32 @@ class KtorDownloadEngine(
         val want = end - start + 1
         var pos = start
         val buf = ByteArray(BUFFER)
+        val stage = ByteArray(STAGE)
+        var staged = 0
+        var stageAt = start
+
+        suspend fun flushStage() {
+            if (staged <= 0) return
+            mutex.withLock {
+                sink.writeAt(stageAt, stage, staged)
+                got[index] += staged.toLong()
+            }
+            stageAt += staged
+            staged = 0
+        }
+
         while (pos <= end) {
             currentCoroutineContext().ensureActive()
-            val r = channel.readAvailable(buf, 0, minOf(buf.size.toLong(), end - pos + 1).toInt())
+            val room = minOf(buf.size.toLong(), end - pos + 1, (STAGE - staged).toLong()).toInt()
+            if (room <= 0) { flushStage(); continue }
+            val r = channel.readAvailable(buf, 0, room)
             if (r < 0) break
             if (r == 0) continue
-            mutex.withLock {
-                sink.writeAt(pos, buf, r)
-                got[index] += r.toLong()
-            }
+            buf.copyInto(stage, staged, 0, r)
+            staged += r
             pos += r
         }
+        flushStage()
         if (pos - start != want) throw IOException("分段 $index 短了 ${want - (pos - start)} B")
     }
 
@@ -391,6 +515,14 @@ class KtorDownloadEngine(
                 verified = true,
                 note = warning ?: "",
                 finishedAt = currentTimeMillis(),
+                // 成功那一条路径标记成收尾成功体，详情页据此把整条链路串起来
+                trails = if (it.trails.isEmpty()) {
+                    listOf(NetLeg(label = src.mirror, url = src.url, status = 200, bytes = bytes))
+                } else {
+                    it.trails.mapIndexed { i, leg ->
+                        if (i == it.trails.lastIndex) leg.copy(bytes = bytes, error = "") else leg
+                    }
+                },
             )
         }
         logToFile("[dl] ${task.filename} 完成：$bytes B，来源 ${src.mirror}${warning?.let { w -> "，$w" } ?: ""}")

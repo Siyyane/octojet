@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.FileDownload
@@ -55,7 +56,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.octojet.app.platform.copyToClipboard
 import com.octojet.app.models.Mirror
+import com.octojet.app.platform.copyToClipboard
 import com.octojet.app.models.MirrorState
 import com.octojet.app.models.Release
 import com.octojet.app.models.ReleaseAsset
@@ -98,6 +101,7 @@ internal fun RepoDetail(
     state: DownloadState,
     accent: Color,
     backTick: Int = 0,
+    onToast: (String) -> Unit = {},
     onBack: () -> Unit = {},
 ) {
     var releaseIndex by remember(state.currentRepo?.fullName) { mutableStateOf(0) }
@@ -291,7 +295,14 @@ internal fun RepoDetail(
         release?.let { VersionCard(it, accent, compact = true) { selected = -1 } }
         Spacer(Modifier.height(7.dp))
         active.assets.forEach { asset ->
-            AssetRow(asset, accent) { state.requestDownload(asset) }
+            AssetRow(
+                asset = asset,
+                accent = accent,
+                onCopy = {
+                    copyToClipboard(asset.url)
+                    onToast("已复制下载链接")
+                },
+            ) { state.requestDownload(asset) }
             Spacer(Modifier.height(6.dp))
         }
     }
@@ -378,7 +389,7 @@ private fun VersionCard(release: Release, accent: Color, compact: Boolean = fals
 
 /** 资产行 */
 @Composable
-private fun AssetRow(asset: ReleaseAsset, accent: Color, onClick: () -> Unit) {
+private fun AssetRow(asset: ReleaseAsset, accent: Color, onCopy: () -> Unit, onClick: () -> Unit) {
     OctoCard(onClick = onClick, minHeight = 54.dp) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp),
@@ -408,6 +419,18 @@ private fun AssetRow(asset: ReleaseAsset, accent: Color, onClick: () -> Unit) {
                 ) {
                     Text(versionOf(asset.name), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+            }
+            // 复制这条资产的 GitHub 直链（不带节点前缀，粘到别处就是原始地址）
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable { onCopy() }
+                    .background(accent.copy(alpha = 0.14f), RoundedCornerShape(7.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = "复制链接", tint = accent, modifier = Modifier.size(13.dp))
             }
         }
     }
