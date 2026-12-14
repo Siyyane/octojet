@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -56,7 +57,28 @@ class KtorDownloadEngine(
     private val threads: () -> Int,
 ) : DownloadEngine {
 
-    private val client = HttpClient {
+    /**
+     * 探测专用客户端，与下载客户端**分开**。
+     *
+     * 为什么必须分开：探测读完 4 KB 就用 `channel.cancel()` 主动断开，
+     * OkHttp 会把这条连接标记成不可复用并关闭。若和下载共用一个连接池，
+     * 一批 6 个源探完就等于打断 6 条连接，紧接着的正式下载会复用这些半死连接，
+     * 直接报 `Software caused connection abort`——线上日志里“测速全绿、下载全断”就是这个。
+     */
+    private val probeClient = createDohAwareHttpClient {
+        expectSuccess = false
+        followRedirects = true
+        install(HttpTimeout) {
+            requestTimeoutMillis = PROBE_REQUEST_TIMEOUT
+            connectTimeoutMillis = PROBE_CONNECT_TIMEOUT
+            socketTimeoutMillis = PROBE_SOCKET_TIMEOUT
+        }
+    }
+
+    // 下载用客户端：系统 resolver 在进程内挂掉时（日志里 32 个源齐刷刷
+    // Unable to resolve host），OkHttp 的自定义 Dns 会改走 DoH 把域名解出来，
+    // URL 仍是域名，SNI 与证书校验不受影响。
+    private val client = createDohAwareHttpClient {
         expectSuccess = false
         install(HttpTimeout) {
             requestTimeoutMillis = 86_400_000L
@@ -103,6 +125,14 @@ class KtorDownloadEngine(
 
         /** 同一个源最多试几次：DNS 抖动这类重试一次就够，多了纯浪费 */
         private const val MAX_ATTEMPTS_PER_SOURCE = 2
+
+        /**
+         * 单个分段的就地重试次数。
+         *
+         * 分段下载最怕“一段抖动毁掉整包”：272MB 分成 16 段，每段 17MB，
+         * 撞上一次 connection abort 就得整包重来。给每段 3 次机会比换源便宜得多。
+         */
+        private const val SEGMENT_RETRIES = 3
 
         /**
          * 首字节看门狗。
@@ -157,11 +187,19 @@ class KtorDownloadEngine(
             error = "",
         )
         _tasks.update { it + (safe.id to safe) }
+        logToFile(
+            "[dl] ${safe.filename} 开始：首选 ${safe.mirror}，备用 ${safe.alternatives.size} 个，声明大小 ${safe.size} B",
+        )
         runDownload(safe)
     }
 
     private fun runDownload(task: DownloadTask) {
+        // 同一个任务再次启动时，先收掉旧 job：否则旧协程还会继续写同一个 part 文件，
+        // 两个协程抢同一段区间，长度对得上但内容是错的。
+        jobs.remove(task.id)?.cancel()
+
         val job = scope.launch {
+          try {
             val temp = tempPathOf(task)
             val sources = buildList {
                 if (task.url.startsWith("http")) add(DownloadSource(task.url, task.mirror))
@@ -251,6 +289,23 @@ class KtorDownloadEngine(
                     error = "全部 ${sources.size} 个节点都失败（耗时 ${(currentTimeMillis() - startedAt) / 1000}s），最后一次：$lastError",
                 )
             }
+          } catch (c: CancellationException) {
+            // 用户暂停/删除：状态已由 pause/remove 写好，这里只补日志
+            logToFile("[dl] ${task.filename} 已取消")
+            throw c
+          } catch (t: Throwable) {
+            // 兜到底：任何未预期异常都必须变成可见的错误，不能静默卡在 Downloading
+            logToFile("[dl] ${task.filename} 未预期异常：${t::class.simpleName}: ${t.message}")
+            patch(task.id) {
+                it.copy(
+                    status = TaskStatus.Error,
+                    speed = 0,
+                    error = "下载异常：${t.message ?: t::class.simpleName}",
+                )
+            }
+          } finally {
+            jobs.remove(task.id)
+          }
         }
         jobs[task.id] = job
     }
@@ -285,7 +340,7 @@ class KtorDownloadEngine(
      */
     private suspend fun probeSource(task: DownloadTask, src: DownloadSource): Boolean {
         val beganAt = currentTimeMillis()
-        val resp = client.get(src.url) {
+        val resp = probeClient.get(src.url) {
             header(HttpHeaders.Range, "bytes=0-4095")
             header(HttpHeaders.Accept, "*/*")
             header(HttpHeaders.AcceptEncoding, "identity")
@@ -343,7 +398,7 @@ class KtorDownloadEngine(
         while (round < 3) {
             round++
             val beganAt = currentTimeMillis()
-            val resp = client.get(src.url) {
+            suspend fun open(url: String) = client.get(url) {
                 header(HttpHeaders.Range, "bytes=$startAt-")
                 header(HttpHeaders.Accept, "*/*")
                 // 别让节点自作主张压缩：一旦解码，字节数就和 Content-Length 脱钩，校验全乱
@@ -354,6 +409,11 @@ class KtorDownloadEngine(
                     socketTimeoutMillis = STALL_TIMEOUT
                 }
             }
+            // DNS 兜底做在 OkHttp 的 Dns 实现里（见 HttpEngine 的 actual 端），
+            // 这里保持原样：URL 里的 host 始终是域名，SNI 与证书校验都保真。
+            // 早先试过把 URL 的 host 换成 IP 再连，SNI 会跟着变成 IP，
+            // CDN 回源和证书校验都不可靠，已放弃。
+            val resp = open(src.url)
             val channel = resp.bodyAsChannel()
             val code = resp.status.value
             val ct = resp.headers[HttpHeaders.ContentType].orEmpty()
@@ -561,17 +621,50 @@ class KtorDownloadEngine(
         }
 
         try {
-            (0 until n).map { i ->
-                val start = i * per
-                val end = if (i == n - 1) total - 1 else start + per - 1
-                async(Dispatchers.Default) {
-                    if (i == 0 && firstChannel != null) {
-                        consumeSegment(firstChannel, sink, mutex, got, 0, start, end)
-                    } else {
-                        fetchSegment(src, sink, mutex, got, i, start, end)
+            /**
+             * 逐段容错。
+             *
+             * 旧写法是 `map { async {...} }.awaitAll()`：任意一段抛异常都会取消**全部**协程，
+             * 于是 16 段里只要有一段撞上节点抖动（`Software caused connection abort` 很常见），
+             * 整包就白下了，上层只能换源重来 —— 272MB 的包等于反复从头。
+             *
+             * 现在每段失败先就地重试（最多 [SEGMENT_RETRIES] 次），只有同一段连续失败才真正放弃。
+             * 用 supervisorScope 隔离兄弟协程，一段挂了不影响其他段继续跑。
+             */
+            supervisorScope {
+                (0 until n).map { i ->
+                    val start = i * per
+                    val end = if (i == n - 1) total - 1 else start + per - 1
+                    async(Dispatchers.Default) {
+                        var attempt = 0
+                        while (true) {
+                            try {
+                                if (i == 0 && firstChannel != null && attempt == 0) {
+                                    consumeSegment(firstChannel, sink, mutex, got, 0, start, end)
+                                } else {
+                                    fetchSegment(src, sink, mutex, got, i, start, end)
+                                }
+                                return@async
+                            } catch (c: CancellationException) {
+                                throw c
+                            } catch (e: Throwable) {
+                                attempt++
+                                if (attempt > SEGMENT_RETRIES) {
+                                    throw IOException(
+                                        "第 ${i + 1}/$n 段重试 $SEGMENT_RETRIES 次仍失败：${e.message ?: e::class.simpleName}",
+                                    )
+                                }
+                                // 该段已写入的部分要清零，否则 got 会累计出“假足量”
+                                mutex.withLock {
+                                    got[i] = 0
+                                    runCatching { sink.writeAt(start, ByteArray(0)) }
+                                }
+                                delay(400L * attempt)
+                            }
+                        }
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
+            }
         } finally {
             ticker.cancel()
             sink.close()

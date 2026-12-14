@@ -164,7 +164,7 @@ class MirrorState(private val settings: Settings) {
     }
 
     /** 抓取用的客户端：不自动跟随跳转，由我们自己逐跳读 body，避免悬挂的读协程 */
-    private fun crawlerClient(): HttpClient = HttpClient {
+    private fun crawlerClient(): HttpClient = com.octojet.app.platform.createDohAwareHttpClient {
         expectSuccess = false
         followRedirects = false
         install(HttpTimeout) {
@@ -419,7 +419,7 @@ class MirrorState(private val settings: Settings) {
         probeDone = 0
         probeTotal = 0
         val client = runCatching {
-            HttpClient {
+            com.octojet.app.platform.createDohAwareHttpClient {
                 expectSuccess = false
                 // 跟随跳转开着：gitclone 那类站点经常 302 到另一种 host 写法，
                 // 不跟就把「重定向本身是通的」误判成 Down。
