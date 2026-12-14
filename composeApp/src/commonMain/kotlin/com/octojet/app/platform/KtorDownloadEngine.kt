@@ -57,24 +57,6 @@ class KtorDownloadEngine(
     private val threads: () -> Int,
 ) : DownloadEngine {
 
-    /**
-     * 探测专用客户端，与下载客户端**分开**。
-     *
-     * 为什么必须分开：探测读完 4 KB 就用 `channel.cancel()` 主动断开，
-     * OkHttp 会把这条连接标记成不可复用并关闭。若和下载共用一个连接池，
-     * 一批 6 个源探完就等于打断 6 条连接，紧接着的正式下载会复用这些半死连接，
-     * 直接报 `Software caused connection abort`——线上日志里“测速全绿、下载全断”就是这个。
-     */
-    private val probeClient = createDohAwareHttpClient {
-        expectSuccess = false
-        followRedirects = true
-        install(HttpTimeout) {
-            requestTimeoutMillis = PROBE_REQUEST_TIMEOUT
-            connectTimeoutMillis = PROBE_CONNECT_TIMEOUT
-            socketTimeoutMillis = PROBE_SOCKET_TIMEOUT
-        }
-    }
-
     // 下载用客户端：系统 resolver 在进程内挂掉时（日志里 32 个源齐刷刷
     // Unable to resolve host），OkHttp 的自定义 Dns 会改走 DoH 把域名解出来，
     // URL 仍是域名，SNI 与证书校验不受影响。
@@ -114,14 +96,8 @@ class KtorDownloadEngine(
          * 太小：候选多时要跑很多批；太大：并发连接数飙升，弱网下互相拖慢。
          * 6 是实测的折中值——32 个源分 6 批，最坏不到半分钟。
          */
-        private const val RACE_BATCH = 6
 
-        /** 一批的最长等待：超过就判定这批没有可用源，直接下一批 */
-        private const val PROBE_BATCH_TIMEOUT = 6_000L
 
-        private const val PROBE_REQUEST_TIMEOUT = 5_000L
-        private const val PROBE_CONNECT_TIMEOUT = 4_000L
-        private const val PROBE_SOCKET_TIMEOUT = 4_000L
 
         /** 同一个源最多试几次：DNS 抖动这类重试一次就够，多了纯浪费 */
         private const val MAX_ATTEMPTS_PER_SOURCE = 2
@@ -152,8 +128,6 @@ class KtorDownloadEngine(
         /** 建立连接的上限：原来 15s，弱网下光排队就能耗掉大半分钟 */
         private const val CONNECT_TIMEOUT = 8_000L
 
-        private const val PROBE_UA =
-            "Mozilla/5.0 (Linux; Android 14; Pixel) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
     }
 
     /** 主机名解析失败：不是节点本身有问题，是这一刻 DNS 没回，重试同一个源往往就通了 */
@@ -213,48 +187,44 @@ class KtorDownloadEngine(
             }
 
             var lastError = "没有可用链接"
-            var cursor = 0
             val startedAt = currentTimeMillis()
 
             /**
-             * 分批抢跑，而不是串行挨个试。
+             * 逐个源直连，**不做预探测**。
              *
-             * 旧逻辑：一个源失败才换下一个，每个源最多 3 次重试、连接超时 15s。
-             * 32 个源全挂时最坏要等 32 × 3 × 15s ≈ 24 分钟 —— 这就是「下载一直 0 B/s」的来源，
-             * 用户看到的就是一条永远不动的进度条。
+             * 上一版是「一批 6 个源并发探测，谁先给出字节就用谁」。实测这招在这里是有害的：
+             * 镜像传输 285MB 时字节会以极慢速度滴流，socket 读超时永远不触发，
+             * 探测协程就挂在那里;而 `coroutineScope` 必须等所有子协程结束才返回，
+             * 于是「探测 4 个源」实打实花了 231 秒（见用户日志 01:24:13 → 01:28:04）。
              *
-             * 新逻辑：一批 [RACE_BATCH] 个源并发探一次，谁先吐出真包体就用谁；
-             * 一批最坏耗时约 [PROBE_REQUEST_TIMEOUT]，32 个源分 6 批也只要半分钟左右。
+             * 现在改成和浏览器一样的策略：连上就开始收字节，把判断交给看门狗。
+             *  - 8 秒内一个字节都没有 → 这个源废了，立刻换下一个（首字节看门狗）
+             *  - 中途 20 秒没有新字节 → 换源（停滞看门狗）
+             * 正常源 1 秒内就开始出速度，用户马上能看到进度，不再是干等的空进度条。
              */
-            while (cursor < sources.size) {
+            for ((i, src) in sources.withIndex()) {
                 ensureActive()
-                val batch = sources.drop(cursor).take(RACE_BATCH)
-                cursor += batch.size
-
                 patch(task.id) {
                     it.copy(
-                        mirror = if (batch.size > 1) "并行选路 ${batch.size} 条" else batch.first().mirror,
-                        attempt = cursor,
+                        mirror = src.mirror,
+                        attempt = i + 1,
                         totalAttempts = sources.size,
                         speed = 0,
+                        received = 0,
                     )
                 }
+                logToFile("[dl] ${task.filename} 尝试第 ${i + 1}/${sources.size} 个源：${src.mirror}")
 
-                // ① 抢跑：这一批并发探测，取最先给出有效响应的
-                val winner = raceFirstValid(task, batch)
-                if (winner == null) {
-                    lastError = "第 ${cursor - batch.size + 1}-$cursor 个源都没响应"
-                    logToFile("[dl] ${task.filename} 选路失败：$lastError")
-                    continue
-                }
-                patch(task.id) { it.copy(mirror = winner.mirror) }
+                // ① 先交给系统下载器（浏览器同款：独立进程、自带 DNS 与重定向处理）
+                if (runCatching { trySystemDownload(task, src, temp) }.getOrDefault(false)) return@launch
 
-                // ② 用赢家正式下载。失败继续下一批，不再对同一个源反复重试
+                // ② 系统下载器也不成，走内置引擎
                 var attemptNo = 0
-                while (attemptNo < MAX_ATTEMPTS_PER_SOURCE) {
+                var srcDone = false
+                while (attemptNo < MAX_ATTEMPTS_PER_SOURCE && !srcDone) {
                     attemptNo++
                     try {
-                        fetchOnce(task, winner, temp, attemptNo)
+                        fetchOnce(task, src, temp, attemptNo)
 
                         val verdict = verifyArtifact(
                             path = temp,
@@ -265,18 +235,17 @@ class KtorDownloadEngine(
                         )
                         if (!verdict.ok) throw IOException(verdict.fatal ?: "交付校验未通过")
 
-                        finish(task, temp, verdict.bytes, winner, verdict.warning)
+                        finish(task, temp, verdict.bytes, src, verdict.warning)
                         return@launch
                     } catch (c: CancellationException) {
                         throw c
                     } catch (e: Throwable) {
-                        lastError = "${winner.mirror}: ${e.message ?: e::class.simpleName}"
+                        lastError = "${src.mirror}: ${e.message ?: e::class.simpleName}"
                         val retry = attemptNo < MAX_ATTEMPTS_PER_SOURCE && isDnsFailure(e)
                         val tag = if (retry) "，第 $attemptNo 次，DNS 抖动重试" else ""
-                        logToFile("[dl] ${task.filename} <- ${winner.mirror} 失败（已跑 ${cursor}/${sources.size} 个源$tag）：$lastError")
+                        logToFile("[dl] ${task.filename} <- ${src.mirror} 失败（${i + 1}/${sources.size}$tag）：$lastError")
                         runCatching { deleteFile(temp) }
-                        if (!retry) break
-                        delay(300L * attemptNo)
+                        if (!retry) { srcDone = true } else delay(300L * attemptNo)
                     }
                 }
                 patch(task.id) { it.copy(received = 0, speed = 0) }
@@ -308,83 +277,6 @@ class KtorDownloadEngine(
           }
         }
         jobs[task.id] = job
-    }
-
-    /**
-     * 并发探测一批源，返回最先「真的吐出包体」的那个。
-     *
-     * 判据比状态码严：必须 200/206、Content-Type 不是 html，且**确实读到了字节**。
-     * 很多节点会先回一个 200 的头然后半天不放数据（截图里 0 B/s 就是这种），
-     * 只看状态码会把它当可用源选中，然后卡在那里。
-     */
-    private suspend fun raceFirstValid(task: DownloadTask, batch: List<DownloadSource>): DownloadSource? = coroutineScope {
-        val winner = kotlinx.coroutines.CompletableDeferred<DownloadSource>()
-        val jobs = batch.map { src ->
-            launch(Dispatchers.IO) {
-                val ok = runCatching { probeSource(task, src) }.getOrDefault(false)
-                if (ok && winner.isActive) winner.complete(src)
-            }
-        }
-        val hit = kotlinx.coroutines.withTimeoutOrNull(PROBE_BATCH_TIMEOUT) {
-            runCatching { winner.await() }.getOrNull()
-        }
-        jobs.forEach { it.cancel() }
-        hit
-    }
-
-    /**
-     * 探测单个源：取前 4 KB，确认能读到真实字节。
-     *
-     * 只读一小段就取消连接 —— 直接 `discard()` 会把整个文件拉完，
-     * 探测反而变成最慢的一步。读完 4 KB 足以判断「这个源有没有在给数据」。
-     */
-    private suspend fun probeSource(task: DownloadTask, src: DownloadSource): Boolean {
-        val beganAt = currentTimeMillis()
-        val resp = probeClient.get(src.url) {
-            header(HttpHeaders.Range, "bytes=0-4095")
-            header(HttpHeaders.Accept, "*/*")
-            header(HttpHeaders.AcceptEncoding, "identity")
-            header(HttpHeaders.UserAgent, PROBE_UA)
-            timeout {
-                requestTimeoutMillis = PROBE_REQUEST_TIMEOUT
-                connectTimeoutMillis = PROBE_CONNECT_TIMEOUT
-                socketTimeoutMillis = PROBE_SOCKET_TIMEOUT
-            }
-        }
-        val code = resp.status.value
-        val ct = resp.headers[HttpHeaders.ContentType].orEmpty().lowercase()
-        val ext = DownloadVerify.extOf(task.filename)
-        val isWebAsset = ext == "html" || ext == "htm"
-        val statusOk = code in 200..206 || code == 416
-        val typeOk = isWebAsset || !ct.startsWith("text/html")
-
-        if (!statusOk || !typeOk) {
-            runCatching { resp.bodyAsChannel().cancel(CancellationException("探测失败")) }
-            return false
-        }
-
-        // 真读到字节才算「这个源在给数据」
-        val channel = resp.bodyAsChannel()
-        val buf = ByteArray(4096)
-        val got = runCatching { channel.readAvailable(buf, 0, buf.size) }.getOrDefault(-1)
-        // 探测只需要前 4 KB：读到就断，别把整个文件顺着探测拉完
-        runCatching { channel.cancel(CancellationException("探测结束")) }
-
-        if (got <= 0) return false
-        // 416 是「本地残片比远端长」，这类源其实是通的，交给正式下载去截断重下
-        if (code == 416) return true
-
-        patchTrail(task.id) {
-            NetLeg(
-                label = "${src.mirror} · 选路",
-                url = src.url,
-                status = code,
-                contentType = ct,
-                bytes = got.toLong(),
-                elapsedMs = currentTimeMillis() - beganAt,
-            )
-        }
-        return true
     }
 
     /** 一次尝试：开连接 → 判状态/类型/长度 → 单流或分段。任何异常都由调用方换源。 */
@@ -507,8 +399,20 @@ class KtorDownloadEngine(
             }
 
             if (code == 206 && startAt == 0L && total > MIN_SEGMENT && workers > 1) {
-                // 已经握着一个从 0 开始的连接，直接拿它当第 1 段，别再 discard 白下一次整包
-                downloadSegmented(task, src, temp, total, workers, channel)
+                // 分段失败很常见：免费镜像大多限制并发连接数，16 路一起上会被掐。
+                // 所以分段挂了就**用同一个源退回单连接**再试一次——单连接正是浏览器的做法，
+                // 慢一点但几乎不会失败。整包换源的代价远大于退化成单线程。
+                val segmented = runCatching {
+                    downloadSegmented(task, src, temp, total, workers, channel)
+                }
+                if (segmented.isSuccess) return
+
+                val why = segmented.exceptionOrNull()
+                if (why is CancellationException) throw why
+                logToFile("[dl] ${task.filename} 分段失败（$workers 路），改用单连接重试：${why?.message ?: "-"}")
+                runCatching { deleteFile(temp) }
+                // 单连接从头下：第一个 channel 已在分段里耗尽，重新开一条
+                streamSingle(task, openSingle(task, src), temp, 0L, total)
                 return
             }
 
@@ -516,6 +420,126 @@ class KtorDownloadEngine(
             return
         }
         throw IOException("服务端 Range 反复对不上，已重试 3 次")
+    }
+
+    /**
+     * 交给系统 DownloadManager 下载，成功（且过校验）返回 true。
+     *
+     * 这条路和浏览器完全同构：入队 → 系统自己连、自己跟随跳转、自己写文件。
+     * 微信/浏览器能下下来的链接，这里就能下下来，因为跑的是同一套系统组件。
+     *
+     * 完成后再把文件复制回我们的 staging 走一遍交付门禁（形态 / zip / CRC / sha256），
+     * 所以「用系统下载器」不会牺牲完整性校验。
+     */
+    private suspend fun trySystemDownload(task: DownloadTask, src: DownloadSource, temp: String): Boolean {
+        if (!systemDownloadAvailable()) return false
+
+        val id = enqueueSystemDownload(src.url, task.filename, mimeOf(task.filename))
+        if (id <= 0) {
+            logToFile("[dl] ${task.filename} 系统下载器入队失败，改用内置引擎")
+            return false
+        }
+        logToFile("[dl] ${task.filename} 已交给系统下载器：${src.mirror}（id=$id）")
+
+        var last = 0L
+        var lastAt = currentTimeMillis()
+        // 进展看门狗：字节数长时间不变就换源。系统下载器自己也会重试，
+        // 但遇到「镜像接了连接却不给数据」它可能一直停在 RUNNING，这里兜住。
+        var progressAt = currentTimeMillis()
+        var lastReceived = -1L
+        while (true) {
+            delay(600)
+            currentCoroutineContext().ensureActive()
+            val st = querySystemDownload(id) ?: run {
+                logToFile("[dl] ${task.filename} 系统下载器查询失败")
+                return false
+            }
+
+            when (st.status) {
+                SYS_DL_SUCCESS -> {
+                    val size = st.total.takeIf { it > 0 } ?: st.received
+                    val copied = copySystemDownloadTo(id, temp)
+                    removeSystemDownload(id)
+                    if (!copied) {
+                        logToFile("[dl] ${task.filename} 系统下载完成但取不到文件")
+                        return false
+                    }
+                    val verdict = verifyArtifact(
+                        path = temp,
+                        expectedBytes = task.size.takeIf { it > 0 },
+                        actualSha256 = null,
+                        expectedSha256 = task.sha256,
+                        ext = DownloadVerify.extOf(task.filename),
+                    )
+                    if (!verdict.ok) {
+                        logToFile("[dl] ${task.filename} 系统下载的包体校验不过：${verdict.fatal}")
+                        runCatching { deleteFile(temp) }
+                        return false
+                    }
+                    finish(task, temp, verdict.bytes.takeIf { it > 0 } ?: size, src, verdict.warning)
+                    return true
+                }
+
+                SYS_DL_FAILED -> {
+                    logToFile("[dl] ${task.filename} 系统下载器失败：${st.reason}")
+                    removeSystemDownload(id)
+                    return false
+                }
+
+                else -> {
+                    val now = currentTimeMillis()
+                    if (st.received != lastReceived) {
+                        lastReceived = st.received
+                        progressAt = now
+                    }
+                    val speed = if (now - lastAt >= 600)
+                        (st.received - last) * 1000 / (now - lastAt).coerceAtLeast(1) else 0L
+                    if (now - lastAt >= 600) { last = st.received; lastAt = now }
+                    patch(task.id) {
+                        it.copy(
+                            received = st.received,
+                            size = if (st.total > 0) st.total else it.size,
+                            speed = speed,
+                        )
+                    }
+                    // 建连后 STALL_TIMEOUT 内一个字节都没涨，判定这个源废了
+                    if (now - progressAt > STALL_TIMEOUT) {
+                        logToFile(
+                            "[dl] ${task.filename} 系统下载器 ${STALL_TIMEOUT / 1000}s 无进展（" +
+                                "status=${st.status} ${st.received}/${if (st.total > 0) st.total else -1}），换源",
+                        )
+                        removeSystemDownload(id)
+                        return false
+                    }
+                }
+            }
+        }
+    }
+
+    private fun mimeOf(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+        "apk" -> "application/vnd.android.package-archive"
+        "zip" -> "application/zip"
+        "hap" -> "application/octet-stream"
+        "ipa" -> "application/octet-stream"
+        else -> "application/octet-stream"
+    }
+
+    /** 重新开一条从 0 开始、不分段的连接（分段失败后退回单连接用） */
+    private suspend fun openSingle(task: DownloadTask, src: DownloadSource): ByteReadChannel {
+        val resp = client.get(src.url) {
+            header(HttpHeaders.Accept, "*/*")
+            header(HttpHeaders.AcceptEncoding, "identity")
+            timeout {
+                requestTimeoutMillis = 86_400_000L
+                connectTimeoutMillis = CONNECT_TIMEOUT
+                socketTimeoutMillis = STALL_TIMEOUT
+            }
+        }
+        if (!resp.status.isSuccess()) {
+            val snippet = peek(resp.bodyAsChannel())
+            throw IOException("单连接重试 HTTP ${resp.status.value}${if (snippet.isNotEmpty()) "：$snippet" else ""}")
+        }
+        return resp.bodyAsChannel()
     }
 
     /**

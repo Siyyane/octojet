@@ -256,6 +256,9 @@ private fun dateHeader(now: java.util.Date): String =
 private fun clockOf(now: java.util.Date): String =
     java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(now)
 
+/** 距上次同步公开副本的时间，避免每行日志都走一次 MediaStore */
+private var lastPublishAt: Long = 0L
+
 actual fun logToFile(message: String) {
     runCatching {
         val ctx = AppContextHolder.appContext
@@ -285,6 +288,15 @@ actual fun logToFile(message: String) {
             val needHeader = day != lastDateHeader || !f.exists() || f.length() == 0L
             if (needHeader) f.appendText("\n===== ${dateHeader(now)} =====\n")
             f.appendText(line + "\n")
+        }
+
+        // 公开副本原来只在启动时同步一次，用户导出的日志永远缺最近这一段
+        // （排查下载卡死时最关键的就是那几行）。这里按 3 秒节流刷新一份，
+        // 既能让用户随时拿到最新日志，又不会每行都去敲 MediaStore。
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastPublishAt > 3_000L) {
+            lastPublishAt = nowMs
+            runCatching { publishLogToPublic() }
         }
     }
 }

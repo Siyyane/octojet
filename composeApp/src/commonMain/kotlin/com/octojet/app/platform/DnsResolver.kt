@@ -56,14 +56,27 @@ object DnsResolver {
      * 会先查进程内缓存。调用方通常是「系统解析已经失败」的路径，
      * 所以这里抛异常没有意义，统一返回空列表让上层决定换源还是报错。
      */
+    /** 是否正处在一次解析中（DoH 请求内部再解析时用作重入标记） */
+    @Volatile
+    private var resolving = false
+
     suspend fun resolve(host: String): List<String> = mutex.withLock {
+        resolving = true
+        try {
+            resolveLocked(host)
+        } finally {
+            resolving = false
+        }
+    }
+
+    private suspend fun resolveLocked(host: String): List<String> {
         val now = System.currentTimeMillis()
         cache[host]?.let { (ips, at) ->
             if (now - at < TTL_MS && ips.isNotEmpty()) return ips
         }
         val ips = queryAll(host)
         if (ips.isNotEmpty()) cache[host] = ips to now
-        ips
+        return ips
     }
 
     /**

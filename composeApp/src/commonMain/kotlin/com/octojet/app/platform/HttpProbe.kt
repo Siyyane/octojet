@@ -24,7 +24,9 @@ internal object HttpProbe {
      * 每次新建客户端换来的是确定性的超时与清理，不会有连接池残留。
      */
     suspend fun fetchText(url: String, timeoutMs: Long = 4_000): String? = runCatching {
-        val client = createDohAwareHttpClient {
+        // 用普通客户端：DoH 端点都是 IP 字面量，本来不需要解析；
+        // 而若走自定义 Dns，问 doh.pub 时会重入 DnsResolver 的同一把锁 —— Mutex 不可重入，会死锁。
+        val client = HttpClient {
             expectSuccess = false
             followRedirects = true
             install(HttpTimeout) {
