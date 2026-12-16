@@ -32,7 +32,7 @@ fun runEngineSmokeTest(): Unit = runBlocking {
     val task = DownloadTask(
         id = "smoke-1",
         filename = "local_test.bin",
-        url = "http://127.0.0.1:8899/file.bin",
+        url = System.getenv("SMOKE_URL") ?: "http://127.0.0.1:8899/file.bin",
         mirror = "local",
         status = TaskStatus.Queued,
     )
@@ -44,13 +44,13 @@ fun runEngineSmokeTest(): Unit = runBlocking {
     while (true) {
         val t = engine.tasks.value[task.id]
         val now = System.currentTimeMillis()
-        if (t != null && now - lastLog > 800) {
+        if (t != null && now - lastLog > 200) {
             println("progress: ${t.received}/${t.size} speed=${t.speed}B/s status=${t.status}")
             lastLog = now
         }
         if (t == null || t.status == TaskStatus.Done || t.status == TaskStatus.Error) {
             val elapsed = (now - started) / 1000.0
-            val f = File(dir, "local_test.bin")
+            val f = File(dir, "local_test.bin.part")
             val src = File("/root/workspace/octojet-kmp/tmp-srv/file.bin")
             val ok = t?.status == TaskStatus.Done &&
                 f.length() == src.length() &&

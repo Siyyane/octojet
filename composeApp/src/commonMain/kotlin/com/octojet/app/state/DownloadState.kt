@@ -12,9 +12,12 @@ import com.octojet.app.models.Release
 import com.octojet.app.models.ReleaseAsset
 import com.octojet.app.models.RepoMeta
 import com.octojet.app.models.RepoResult
+import com.octojet.app.models.SavedDownload
 import com.octojet.app.models.TaskStatus
 import com.octojet.app.platform.DownloadEngine
 import com.octojet.app.platform.DownloadVerify
+import com.octojet.app.platform.deleteFile
+import com.octojet.app.platform.listPublicDownloadedFiles
 import com.octojet.app.platform.currentTimeMillis
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +52,19 @@ class DownloadState(
     /** 待选节点的资产（点下载后先选节点） */
     var pendingAsset by mutableStateOf<ReleaseAsset?>(null)
 
+    /** 下载面板聚焦的任务 id：点「开始加速下载」后自动展开详情 */
+    var focusTaskId by mutableStateOf<String?>(null)
+
+    /** 详情卡是否已收起（收起后只留一条紧凑任务条，加速节点列表保持隐藏） */
+    var taskPanelCollapsed by mutableStateOf(false)
+
+    /** 点过「开始加速下载」后，首页的加速节点列表保持隐藏 */
+    var nodeListHidden by mutableStateOf(false)
+
     var tasks by mutableStateOf<Map<String, DownloadTask>>(emptyMap())
+
+    /** 已下载并发布到系统下载目录的文件（持久化；重启后仍显示在「已下载文件」里） */
+    var savedDownloads by mutableStateOf<List<SavedDownload>>(emptyList())
 
     /** 最近搜索（持久化，最新在前） */
     var recentSearches by mutableStateOf(settings.recentSearches)
@@ -64,7 +79,76 @@ class DownloadState(
     private var searchSeq = 0
 
     init {
-        scope.launch { engine.tasks.collectLatest { tasks = it } }
+        savedDownloads = settings.savedDownloads
+        refreshSavedDownloads()
+        scope.launch {
+            engine.tasks.collectLatest { m ->
+                tasks = m
+                syncSavedDownloads(m)
+            }
+        }
+    }
+
+    /** 重新扫描公开下载目录，把其中实际存在的文件同步到列表（补上历史下载与启动前已存在的文件） */
+    fun refreshSavedDownloads() {
+        runCatching {
+            val scanned = listPublicDownloadedFiles()
+            val oldByPath = savedDownloads.associateBy { it.publicPath }
+            val oldByName = savedDownloads.associateBy { it.filename }
+            val merged = scanned.map { f ->
+                val prev = oldByPath[f.path] ?: oldByName[f.filename]
+                SavedDownload(
+                    filename = f.filename,
+                    size = f.size.takeIf { it > 0 } ?: prev?.size ?: 0,
+                    publicPath = f.path,
+                    localPath = prev?.localPath.orEmpty(),
+                    mirror = prev?.mirror.orEmpty(),
+                    savedAt = prev?.savedAt?.takeIf { it > 0 } ?: f.modifiedAt,
+                )
+            }.sortedByDescending { it.savedAt }
+            savedDownloads = merged
+            settings.savedDownloads = merged
+        }
+    }
+
+    /** 把刚完成且校验通过的任务记入已下载文件列表（按公开路径去重），并写盘 */
+    private fun syncSavedDownloads(m: Map<String, DownloadTask>) {
+        var list = savedDownloads
+        var changed = false
+        m.values.filter {
+            it.status == TaskStatus.Done && it.verified && it.publicPath.isNotBlank()
+        }.sortedBy { it.finishedAt }.forEach { t ->
+            if (list.none { it.publicPath == t.publicPath }) {
+                list = listOf(
+                    SavedDownload(
+                        filename = t.filename,
+                        size = t.received.takeIf { s -> s > 0 } ?: t.size,
+                        publicPath = t.publicPath,
+                        localPath = t.path,
+                        mirror = t.mirror,
+                        savedAt = t.finishedAt.takeIf { v -> v > 0 } ?: currentTimeMillis(),
+                    ),
+                ) + list
+                changed = true
+            }
+        }
+        if (changed) {
+            savedDownloads = list.take(100)
+            settings.savedDownloads = savedDownloads
+        }
+    }
+
+    /** 从「已下载文件」删除一条记录，同时删除公开目录里的文件和对应的内存任务 */
+    fun removeSaved(record: SavedDownload) {
+        if (record.publicPath.isNotBlank()) runCatching { deleteFile(record.publicPath) }
+        if (record.localPath.isNotBlank()) runCatching { deleteFile(record.localPath) }
+        savedDownloads = savedDownloads.filterNot {
+            it.publicPath == record.publicPath && it.filename == record.filename
+        }
+        settings.savedDownloads = savedDownloads
+        tasks.values.firstOrNull {
+            it.status == TaskStatus.Done && it.publicPath == record.publicPath
+        }?.let { t -> scope.launch { engine.remove(t.id) } }
     }
 
     fun search() {
@@ -196,6 +280,7 @@ class DownloadState(
     fun requestDownload(asset: ReleaseAsset) {
         if (asset.url.isBlank()) return
         pendingAsset = asset
+        nodeListHidden = false
     }
 
     /**
@@ -229,17 +314,38 @@ class DownloadState(
             sha256 = asset.sha256,
         )
         pendingAsset = null
+        focusTaskId = task.id
+        taskPanelCollapsed = false
+        nodeListHidden = true
         scope.launch { engine.start(task) }
     }
 
     /** 在内联面板里换一个设备端的包体 */
     fun pickAsset(asset: ReleaseAsset) { pendingAsset = asset }
 
+    /** 收起下载详情卡：变回一条紧凑任务条，节点列表仍然不显示 */
+    fun collapseTaskPanel() { taskPanelCollapsed = true }
+
+    /** 重新展开下载详情卡 */
+    fun expandTaskPanel() { taskPanelCollapsed = false }
+
     fun cancelPick() { pendingAsset = null }
 
     fun pause(id: String) = scope.launch { engine.pause(id) }
-    fun resume(id: String) = scope.launch { engine.resume(id) }
-    fun remove(id: String) = scope.launch { engine.remove(id) }
+    fun resume(id: String) {
+        focusTaskId = id
+        taskPanelCollapsed = false
+        nodeListHidden = true
+        scope.launch { engine.resume(id) }
+    }
+    fun remove(id: String) {
+        val t = tasks[id]
+        if (t != null && t.publicPath.isNotBlank()) {
+            savedDownloads = savedDownloads.filterNot { it.publicPath == t.publicPath }
+            settings.savedDownloads = savedDownloads
+        }
+        scope.launch { engine.remove(id) }
+    }
 
     /** 搜索缓存条目数（结果缓存 + 最近搜索） */
     val cachedSearchCount: Int get() = cache.size

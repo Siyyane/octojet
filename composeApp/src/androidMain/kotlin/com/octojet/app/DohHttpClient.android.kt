@@ -5,6 +5,7 @@ import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.coroutines.runBlocking
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.Dns
 import java.net.InetAddress
 import java.net.UnknownHostException
@@ -58,8 +59,13 @@ actual fun createDohAwareHttpClient(config: HttpClientConfig<*>.() -> Unit): Htt
         engine {
             config {
                 dns(dohDns)
-                // 抢跑时并发连接多，池子留 8 条足够；太久不用的回收掉，避免半开连接堆积
-                connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+                // OkHttp 默认同一 host 只允许 5 个并发请求 —— 分段下载 8 路时大半在排队，
+                // 提速全被这一条吃掉。这里放开到 16，并放大连接池。
+                dispatcher(Dispatcher().apply {
+                    maxRequests = 64
+                    maxRequestsPerHost = 16
+                })
+                connectionPool(ConnectionPool(24, 5, TimeUnit.MINUTES))
                 retryOnConnectionFailure(true)
             }
         }

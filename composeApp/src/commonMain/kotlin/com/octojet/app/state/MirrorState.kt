@@ -581,7 +581,7 @@ class MirrorState(private val settings: Settings) {
     }
 
     fun changeThreads(n: Int) {
-        threads = n.coerceIn(1, 16)
+        threads = n.coerceIn(1, 32)
         settings.threads = threads
     }
 

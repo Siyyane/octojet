@@ -48,3 +48,35 @@ actual fun openInstallPermissionSettings(): Boolean = runCatching {
     ctx.startActivity(intent.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
     true
 }.getOrElse { false }
+
+/** 读 APK 内的应用包名（用 getPackageArchiveInfo，不受包可见性限制；支持 content://） */
+actual fun apkPackageName(path: String): String? = runCatching {
+    val ctx = AppContextHolder.appContext
+    val file = if (path.startsWith("content://")) {
+        val cached = File(ctx.cacheDir, "apkprobe-${path.hashCode()}.apk")
+        if (!cached.exists() || cached.length() <= 0L) {
+            ctx.contentResolver.openInputStream(Uri.parse(path))?.use { input ->
+                cached.outputStream().use { out -> input.copyTo(out) }
+            } ?: return@runCatching null
+        }
+        cached
+    } else {
+        File(path)
+    }
+    ctx.packageManager.getPackageArchiveInfo(file.absolutePath, 0)?.packageName
+}.getOrNull()
+
+actual fun isPackageInstalled(pkg: String): Boolean = runCatching {
+    AppContextHolder.appContext.packageManager.getApplicationInfo(pkg, 0)
+    true
+}.getOrDefault(false)
+
+/** 打开系统卸载界面（由用户确认，不静默卸载） */
+actual fun uninstallPackage(pkg: String): Boolean = runCatching {
+    val ctx = AppContextHolder.appContext
+    val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    ctx.startActivity(intent)
+    true
+}.getOrDefault(false)

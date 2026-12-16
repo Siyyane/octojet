@@ -77,6 +77,18 @@
 </details>
 
 <details open>
+<summary><b>⚡ 内置 Gopeed 下载核心（1.0.6 新增）</b></summary>
+
+- Android 端接入 Gopeed 原生核心 `libgopeed.so`（arm64）：只保留 HTTP 下载器 + REST，裁掉扩展系统、解压、脚本等用不到的部分，30 MB → 8.4 MB
+- Kotlin 侧经本机 `127.0.0.1` 的 REST 驱动任务：创建 / 暂停 / 继续 / 删除；暂停恢复复用同一个任务，断点续传
+- **多通道下载**：节点页可设并发连接数（单通道 / 8 / 16 / 32，默认 16）；连接超时 8s、读超时 12s
+- 核心收尾前逐条补齐缺失分片，补齐后才标 `done`——镜像对并发连接 403 限流时不再交出缺字节的半成品
+- 校验按核心实际写入的文件名查找；启动时清理遗留任务，创建任务前清掉同名 `(1)` 变体
+- 低能耗：进度刷新 1s、空闲 2s 休眠、进度落盘每秒最多一次、本机 REST 连接复用
+
+</details>
+
+<details open>
 <summary><b>🧭 跟随滚动的沉浸式界面（1.0.5 新增）</b></summary>
 
 - 下滑浏览时状态栏与底部导航一起收起，上滑或回到顶部自动回来
@@ -93,6 +105,17 @@
 - 请求地址（节点前缀 + 完整直链）、HTTP 状态码、响应类型、耗时、字节数
 - 被节点重定向过时额外记下落地地址——同一条链路上出现重定向，说明这个节点在中间转手
 - 失败的节点也留痕并标出原因（404、回的是网页、sha256 不符），反馈问题直接贴这段文本
+
+</details>
+
+<details open>
+<summary><b>📂 已下载文件管理（1.0.6 新增）</b></summary>
+
+- 用户页「已下载文件」列出下过的文件：文件名、大小、来源节点
+- 启动与打开面板时扫描 `Download/OctoJet/downloads`，旧文件也会出现在列表里
+- APK 条目按安装状态显示「安装」/「打开」+「卸载」；删除会一并清掉公开目录、暂存文件与任务记录
+- 同名文件原地覆盖，不再因 MediaStore 唯一约束导致列表为空
+- 没有进行中的任务时「正在下载」整块隐藏
 
 </details>
 
@@ -148,10 +171,10 @@
 1. 从 [Releases](https://github.com/Siyyane/octojet/releases/latest) 下载 APK 安装（首次安装需允许「安装未知应用」）
 2. 打开 App → 粘贴仓库链接或输入仓库名 → 搜索
 3. 选中仓库 → 选 Release 与资产 → 选加速节点（或直接点下载自动选）
-4. 下载完成后点「安装」；文件同时保存在 `Download/OctoJet/`
+4. 下载完成后点「安装」；文件同时保存在 `Download/OctoJet/downloads/`，用户页「已下载文件」里可以再次打开或删除
 5. 觉得慢就在「节点」页测速，或自己加一条镜像前缀
 
-> 升级提示：1.0.4 起换了签名密钥，与 1.0.2 及更早版本**不能覆盖安装**；1.0.4 → 1.0.5 同密钥可直接升级。跨签名版本请先卸载旧版，或自行用同一把 keystore 重新签名后再发布。
+> 升级提示：1.0.4 起换了签名密钥，与 1.0.2 及更早版本**不能覆盖安装**；1.0.4 → 1.0.6 同密钥可直接升级。跨签名版本请先卸载旧版，或自行用同一把 keystore 重新签名后再发布。
 
 ---
 
@@ -167,6 +190,7 @@
 | 异步 | kotlinx.coroutines 1.8.1 |
 | 校验 | 自实现 SHA-256（三端一致）+ `java.util.zip` 逐条 CRC |
 | 解压 | 自实现按 `Content-Encoding` 解 gzip / deflate / br（`org.brotli:dec`） |
+| 原生核心 | Gopeed 1.9.3（Go，arm64 只保留 HTTP 下载器 + REST，`libgopeed.so`） |
 | 构建 | Gradle 8.7 + AGP 8.3.0 |
 
 ### 分层
@@ -179,7 +203,7 @@ composeApp/
 │   ├── state/      AppState / DownloadState / MirrorState / UserState
 │   ├── platform/   下载引擎、交付门禁（DownloadVerify / ArtifactGate / Sha256）、文件 IO
 │   └── ui/         Compose 界面（下载 / 节点 / 用户 / 任务详情）+ 主题
-├── androidMain/    Android 实现（actual）+ MainActivity
+├── androidMain/    Android 实现（actual）+ MainActivity + Gopeed 核心（cpp / jniLibs）
 ├── desktopMain/    JVM 桌面实现 + 入口 + 离屏预览渲染器
 └── iosMain/        iOS 实现（actual）+ MainViewController
 ```
@@ -201,7 +225,7 @@ composeApp/
 ./gradlew :composeApp:assembleDebug     # 调试包
 ```
 
-> debug 与 release 都开着 R8 + 资源裁剪：`material-icons-extended` 有上万枚图标而项目只用到 30 余枚，不裁剪时单个 `classes.dex` 就有 43 MB、APK 18 MB；裁剪后 dex 约 8 MB、APK 约 4 MB。
+> debug 与 release 都开着 R8 + 资源裁剪：`material-icons-extended` 有上万枚图标而项目只用到 30 余枚，不裁剪时单个 `classes.dex` 就有 43 MB、APK 18 MB；裁剪后 dex 约 8 MB、APK 约 4 MB（1.0.6 起内置 arm64 原生核心 8.4 MB，整包约 11 MB）。
 
 ### 桌面（最快的验证方式）
 
@@ -264,7 +288,7 @@ Android 要求同一包名的 APK 使用同一把签名密钥。如果你手上�
 <details>
 <summary><b>下载的文件存在哪里</b></summary>
 
-`/storage/emulated/0/Download/OctoJet/`。App 内部保留一份 staging 副本用于安装（FileProvider 授权），删除任务时两处一起清理。
+`/storage/emulated/0/Download/OctoJet/downloads/`。App 内部保留一份 staging 副本用于安装（FileProvider 授权），删除任务时两处一起清理；用户页「已下载文件」也会扫描这个目录。
 
 </details>
 

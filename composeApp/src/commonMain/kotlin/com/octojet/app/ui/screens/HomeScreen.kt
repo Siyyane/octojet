@@ -188,41 +188,33 @@ fun HomeScreen(
                 }
 
                 // 解析卡 + 节点选择（点包体后出现，都在本页）
+                // 点下「开始加速下载」后：节点列表收起，原位置展开下载任务栏显示详情
+                val focusTask = state.focusTaskId?.let { state.tasks[it] }
                 if (state.pendingAsset != null) {
                     ParseCard(state, mirrorStore, accent)
                     Spacer(Modifier.height(14.dp))
                     NodeSelector(state, mirrorStore, accent, scope)
-                } else {
+                } else if (focusTask != null) {
+                    // 收起后只留一条紧凑任务条（点它重新展开）；节点列表始终不回来
+                    if (state.taskPanelCollapsed) {
+                        CollapsedTaskBar(focusTask) { state.expandTaskPanel() }
+                    } else {
+                        TaskPanel(focusTask, state, onToast) { state.collapseTaskPanel() }
+                    }
+                } else if (!state.nodeListHidden) {
                     NodesStrip(state, mirrorStore, accent, onManageNodes)
                 }
 
-                OctoSection("正在下载")
-                if (state.activeTasks.isEmpty()) {
-                    OctoCard(minHeight = 54.dp) { EmptyHint("没有进行中的任务") }
-                } else {
-                    state.activeTasks.forEach { t ->
+                // 展开中的任务已经在上面显示，这里不再重复
+                val otherActive = state.activeTasks.filter { it.id != focusTask?.id }
+                if (otherActive.isNotEmpty()) {
+                    OctoSection("正在下载")
+                    otherActive.forEach { t ->
                         ActiveTaskCard(t, state) { msg -> onToast(msg) }
                         Spacer(Modifier.height(7.dp))
                     }
                 }
 
-                OctoSection("下载记录") {
-                    if (state.doneTasks.isNotEmpty()) {
-                        Text(
-                            "保存于 " + com.octojet.app.platform.publicDownloadDirLabel(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (state.doneTasks.isEmpty()) {
-                    OctoCard(minHeight = 54.dp) { EmptyHint("暂无历史记录") }
-                } else {
-                    state.doneTasks.forEach { t ->
-                        DoneTaskCard(t, state, onToast)
-                        Spacer(Modifier.height(7.dp))
-                    }
-                }
 
                 Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {

@@ -29,6 +29,7 @@ class Settings(private val prefs: Settings) {
         const val KEY_STARRED = "user_starred"
         const val KEY_CUSTOM_HUE = "custom_hue"
         const val KEY_CUSTOM_SAT = "custom_sat"
+        const val KEY_DOWNLOAD_HISTORY = "download_history"
     }
 
     var darkMode: Boolean
@@ -115,6 +116,18 @@ class Settings(private val prefs: Settings) {
             Json.decodeFromString<List<String>>(prefs.getStringOrNull(KEY_RECENT_SEARCH) ?: "[]")
         }.getOrElse { emptyList() }
         set(value) = prefs.putString(KEY_RECENT_SEARCH, Json.encodeToString(value.take(20)))
+
+
+    /** 已下载文件记录（最多 100 条，最新在前） */
+    var savedDownloads: List<com.octojet.app.models.SavedDownload>
+        get() = runCatching {
+            Json.decodeFromString<List<com.octojet.app.models.SavedDownload>>(
+                prefs.getStringOrNull(KEY_DOWNLOAD_HISTORY) ?: "[]"
+            )
+        }.getOrElse { emptyList() }
+        set(value) {
+            runCatching { prefs.putString(KEY_DOWNLOAD_HISTORY, Json.encodeToString(value.take(100))) }
+        }
 
     fun currentToken(): String? = when (platform) {
         Platform.GitHub -> githubToken

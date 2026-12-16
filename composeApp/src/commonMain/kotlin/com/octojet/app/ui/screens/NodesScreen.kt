@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -61,6 +63,7 @@ import com.octojet.app.state.MirrorState.Companion.HIWIKI_MIRRORS
 import com.octojet.app.ui.theme.ErrorRed
 import com.octojet.app.ui.theme.LocalAccent
 import com.octojet.app.ui.widgets.BottomSheetPanel
+import com.octojet.app.ui.widgets.BottomBarHeight
 import com.octojet.app.ui.widgets.OctoCard
 import com.octojet.app.ui.widgets.HeaderAction
 import com.octojet.app.ui.widgets.HeaderActionStyle
@@ -135,14 +138,14 @@ fun NodesScreen(
                     .verticalScroll(pageScroll)
                     .padding(start = 14.dp, end = 14.dp, top = 6.dp),
             ) {
-                // 线程数
+                // 多通道下载
                 OctoCard {
                     Column(Modifier.padding(13.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("下载线程数", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text("多通道下载", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                 Text(
-                                    "大文件分几段并发拉取",
+                                    "${store.threads} 路并发 · 上限 32 通道",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -153,9 +156,37 @@ fun NodesScreen(
                                 onPlus = { store.changeThreads(store.threads + 1) },
                             )
                         }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            listOf(1, 8, 16, 32).forEach { n ->
+                                val on = store.threads == n
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(
+                                            if (on) accent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                                            RoundedCornerShape(9.dp),
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (on) accent.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                            RoundedCornerShape(9.dp),
+                                        )
+                                        .clickable { store.changeThreads(n) }
+                                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        if (n == 1) "单通道" else "$n 通道",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (on) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                }
+                            }
+                        }
                         Spacer(Modifier.height(9.dp))
                         Text(
-                            "只有上游支持 Range 且文件大于 1 MB 才会分段；否则自动退化为单线程。",
+                            "同一个文件用多条连接并发拉取；只有上游支持 Range 且文件大于 1 MB 才会分段，否则自动退化为单通道。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             lineHeight = 16.sp,
@@ -249,42 +280,65 @@ fun NodesScreen(
             }
         }
 
-        // 多选操作条
+        // 多选操作条：悬浮胶囊，居中贴在底栏上方，不占满整行
         if (selecting) {
             Row(
                 Modifier
                     .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                    .navigationBarsPadding()
+                    .padding(bottom = BottomBarHeight + 18.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(26.dp))
+                    .padding(start = 6.dp, end = 7.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    Modifier.clip(RoundedCornerShape(9.dp)).clickable {
-                        selecting = false
-                        selected = emptySet()
-                    }.padding(horizontal = 8.dp, vertical = 5.dp),
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable {
+                            selecting = false
+                            selected = emptySet()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "取消多选",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
                     Text("取消", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Spacer(Modifier.weight(1f))
-                Text("已选 ${selected.size} 项", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.weight(1f))
-                Box(
+                Text(
+                    "已选 ${selected.size} 项",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Row(
                     Modifier
-                        .clip(RoundedCornerShape(9.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable {
                             store.removeMany(selected)
                             onToast("已删除 ${selected.size} 个节点")
                             selected = emptySet()
                             selecting = false
                         }
-                        .background(ErrorRed.copy(alpha = 0.16f), RoundedCornerShape(9.dp))
+                        .background(ErrorRed.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
                         .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Icon(
+                        Icons.Filled.DeleteOutline,
+                        contentDescription = "删除所选",
+                        tint = ErrorRed,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
                     Text("删除", style = MaterialTheme.typography.bodySmall, color = ErrorRed, fontWeight = FontWeight.SemiBold)
                 }
             }

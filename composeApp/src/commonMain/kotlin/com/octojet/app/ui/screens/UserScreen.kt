@@ -1,6 +1,8 @@
 package com.octojet.app.ui.screens
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 import androidx.compose.animation.core.tween
 
@@ -82,6 +84,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -150,7 +153,7 @@ fun UserScreen(
     onRunSearch: (String) -> Unit,
     onToast: (String) -> Unit,
 ) {
-    val doneTasks = downloadState.doneTasks
+    val savedFiles = downloadState.savedDownloads
     val accent = LocalAccent.current
     var showLogin by remember { mutableStateOf(false) }
     var showFeedback by remember { mutableStateOf(false) }
@@ -272,7 +275,7 @@ fun UserScreen(
                         Color(0xFFF5B94A),
                     ) { openStarred = true }
                     StatCard(
-                        doneTasks.size.toString(),
+                        savedFiles.size.toString(),
                         "已下载文件",
                         Modifier.weight(1f),
                         Icons.Filled.FileDownload,
@@ -293,7 +296,7 @@ fun UserScreen(
                         OctoRow(
                             Icons.Filled.FileDownload, Green, Green.copy(alpha = 0.14f),
                             "已下载文件",
-                            if (doneTasks.isEmpty()) "暂无下载记录" else "${doneTasks.size} 个文件 · 点此管理",
+                            if (savedFiles.isEmpty()) "暂无下载记录" else "${savedFiles.size} 个文件 · 点此管理",
                             onClick = { openDownloads = true },
                         ) { Chevron() }
                         OctoDivider()
@@ -451,11 +454,10 @@ fun UserScreen(
             )
         }
         if (openDownloads) {
+            LaunchedEffect(Unit) { downloadState.refreshSavedDownloads() }
             DownloadsSheet(
-                tasks = doneTasks,
-                state = downloadState,
-                onOpen = { downloadState.open(it) },
-                onRemove = { downloadState.remove(it) },
+                files = savedFiles,
+                onRemove = { downloadState.removeSaved(it) },
                 onClose = { openDownloads = false },
                 onToast = onToast,
             )
@@ -822,24 +824,22 @@ private fun StarredSheet(
 /* ============ 下载文件管理 ============ */
 @Composable
 private fun DownloadsSheet(
-    tasks: List<com.octojet.app.models.DownloadTask>,
-    state: com.octojet.app.state.DownloadState,
-    onOpen: (String) -> Unit,
-    onRemove: (String) -> Unit,
+    files: List<com.octojet.app.models.SavedDownload>,
+    onRemove: (com.octojet.app.models.SavedDownload) -> Unit,
     onClose: () -> Unit,
     onToast: (String) -> Unit,
 ) {
     val accent = LocalAccent.current
-    var pendingDelete by remember { mutableStateOf<com.octojet.app.models.DownloadTask?>(null) }
+    var pendingDelete by remember { mutableStateOf<com.octojet.app.models.SavedDownload?>(null) }
     FloatingTopSheetPanel(
         title = "已下载文件",
-        subtitle = if (tasks.isEmpty()) "还没有完成的任务"
-        else "${tasks.size} 个文件 · 保存于 ${com.octojet.app.platform.publicDownloadDirLabel()}",
+        subtitle = if (files.isEmpty()) "还没有下载完成的文件"
+        else "${files.size} 个文件 · 保存于 ${com.octojet.app.platform.publicDownloadDirLabel()}",
         heightFraction = 0.55f,
         onDismiss = onClose,
         footer = { SheetGhostButton("关闭", onClose) },
     ) {
-        if (tasks.isEmpty()) {
+        if (files.isEmpty()) {
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -847,10 +847,10 @@ private fun DownloadsSheet(
                     .padding(16.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("暂无下载记录", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("暂无下载文件", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            tasks.forEach { t ->
+            files.forEach { f ->
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -861,40 +861,85 @@ private fun DownloadsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(t.filename, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(f.filename, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            com.octojet.app.ui.widgets.fmtBytes(t.received) + " · " + t.mirror,
+                            com.octojet.app.ui.widgets.fmtBytes(f.size) +
+                                if (f.mirror.isNotBlank()) " · ${f.mirror}" else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Spacer(Modifier.width(8.dp))
+                    val isApk = f.filename.endsWith(".apk", ignoreCase = true)
+                    val path = f.publicPath.ifBlank { f.localPath }
+                    var pkg by remember(f.publicPath) { mutableStateOf<String?>(null) }
+                    var installed by remember(f.publicPath) { mutableStateOf(false) }
+                    LaunchedEffect(f.publicPath, isApk) {
+                        if (isApk && path.isNotBlank()) {
+                            pkg = withContext(Dispatchers.IO) {
+                                com.octojet.app.platform.apkPackageName(path)
+                            }
+                        }
+                    }
+                    LaunchedEffect(pkg) {
+                        val p = pkg
+                        if (p == null) {
+                            installed = false
+                        } else {
+                            while (true) {
+                                installed = com.octojet.app.platform.isPackageInstalled(p)
+                                if (installed) break
+                                delay(2000)
+                            }
+                        }
+                    }
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
-                                openDownloaded(
-                                    t,
-                                    state,
-                                    t.filename.endsWith(".apk", ignoreCase = true),
-                                    onToast,
-                                )
+                                if (path.isBlank()) {
+                                    onToast("文件不存在或已被删除")
+                                } else if (isApk && !com.octojet.app.platform.hasInstallPermission()) {
+                                    onToast("请允许 OctoJet 安装应用后重试")
+                                    com.octojet.app.platform.openInstallPermissionSettings()
+                                } else if (!com.octojet.app.platform.installOrOpenFile(path, isApk)) {
+                                    onToast("文件不存在或已被删除")
+                                }
                             }
                             .background(accent.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                     ) {
                         Text(
-                            if (t.filename.endsWith(".apk", ignoreCase = true) && t.status == com.octojet.app.models.TaskStatus.Done) "安装" else "打开",
+                            if (isApk && !installed) "安装" else "打开",
                             fontSize = 11.sp,
                             color = accent,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
+                    if (isApk && installed && pkg != null) {
+                        Spacer(Modifier.width(5.dp))
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (com.octojet.app.platform.uninstallPackage(pkg!!)) {
+                                        onToast("已打开系统卸载确认")
+                                        installed = false
+                                    } else {
+                                        onToast("卸载失败")
+                                    }
+                                }
+                                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                        ) {
+                            Text("卸载", fontSize = 11.sp, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                     Spacer(Modifier.width(5.dp))
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { pendingDelete = t }
+                            .clickable { pendingDelete = f }
                             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                     ) {
@@ -904,22 +949,20 @@ private fun DownloadsSheet(
             }
         }
     }
-    pendingDelete?.let { t ->
+    pendingDelete?.let { f ->
         ConfirmCard(
             title = "删除文件？",
-            message = "将从 ${com.octojet.app.platform.publicDownloadDirLabel()} 删除「${t.filename}」，此操作不可撤销。",
+            message = "将从 ${com.octojet.app.platform.publicDownloadDirLabel()} 删除「${f.filename}」，此操作不可撤销。",
             confirmLabel = "删除",
             onConfirm = {
                 pendingDelete = null
-                onRemove(t.id)
-                onToast("已删除：${t.filename}")
+                onRemove(f)
+                onToast("已删除：${f.filename}")
             },
             onDismiss = { pendingDelete = null },
         )
     }
 }
-
-
 
 /* ============ 最近搜索 ============ */
 @Composable

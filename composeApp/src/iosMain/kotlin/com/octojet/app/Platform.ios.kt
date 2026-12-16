@@ -12,6 +12,8 @@ import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileHandle
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSSearchPathForDirectoriesInDomains
+import platform.Foundation.NSString
+import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.NSURL
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.NSUserDomainMask
@@ -100,6 +102,13 @@ actual fun deleteFile(path: String) {
     runCatching { NSFileManager.defaultManager.removeItemAtPath(path, error = null) }
 }
 
+actual fun copyFileTo(src: String, dest: String): Boolean = runCatching {
+    val fm = NSFileManager.defaultManager
+    if (!fm.fileExistsAtPath(src)) return false
+    if (fm.fileExistsAtPath(dest)) fm.removeItemAtPath(dest, error = null)
+    fm.copyItemAtPath(src, toPath = dest, error = null)
+}.getOrDefault(false)
+
 actual fun migrateLegacyLog() = Unit
 
 actual fun publishLogToPublic(): String? = null
@@ -129,7 +138,26 @@ actual fun logToFile(message: String) {
     }
 }
 
+actual fun listPublicDownloadedFiles(): List<PublicDownloadedFile> = emptyList()
+
 actual fun publicDownloadDirLabel(): String = "App 文稿/downloads"
 
 /** iOS 沙箱里没有公共下载目录，临时文件就是最终文件 */
 actual fun publishDownloadedFile(tempPath: String, displayName: String): String? = tempPath
+
+actual fun readTextFile(path: String): String = runCatching {
+    NSString.stringWithContentsOfFile(path, encoding = NSUTF8StringEncoding, error = null) ?: ""
+}.getOrDefault("")
+
+actual fun writeTextFile(path: String, text: String) {
+    runCatching {
+        (text as NSString).writeToFile(path, atomically = true, encoding = NSUTF8StringEncoding, error = null)
+    }
+}
+
+actual fun appendTextFile(path: String, text: String) {
+    runCatching {
+        val old = readTextFile(path)
+        writeTextFile(path, old + text)
+    }
+}

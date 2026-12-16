@@ -63,6 +63,15 @@ actual class DownloadFileSink actual constructor(path: String, append: Boolean) 
 actual fun joinPath(dir: String, name: String): String = File(dir, name).absolutePath
 actual fun deleteFile(path: String) { runCatching { File(path).delete() } }
 
+actual fun copyFileTo(src: String, dest: String): Boolean = runCatching {
+    val s = File(src)
+    if (!s.isFile) return false
+    val d = File(dest)
+    d.parentFile?.mkdirs()
+    s.copyTo(d, overwrite = true)
+    d.length() > 0
+}.getOrDefault(false)
+
 actual fun migrateLegacyLog() = Unit
 
 actual fun publishLogToPublic(): String? = runCatching {
@@ -97,6 +106,13 @@ actual fun logToFile(message: String) {
     }
 }
 
+actual fun listPublicDownloadedFiles(): List<PublicDownloadedFile> = runCatching {
+    val dir = File(System.getProperty("user.home"), "Downloads")
+    dir.listFiles()?.filter { it.isFile }?.map {
+        PublicDownloadedFile(it.name, it.length(), it.absolutePath, it.lastModified())
+    }?.sortedByDescending { it.modifiedAt } ?: emptyList()
+}.getOrDefault(emptyList())
+
 actual fun publicDownloadDirLabel(): String =
     File(System.getProperty("user.home"), "Downloads").absolutePath
 
@@ -111,4 +127,25 @@ actual fun publishDownloadedFile(tempPath: String, displayName: String): String?
         source.copyTo(target, overwrite = true)
         target.absolutePath
     }.getOrNull()
+}
+
+actual fun readTextFile(path: String): String = runCatching {
+    val f = File(path)
+    if (f.isFile) f.readText() else ""
+}.getOrDefault("")
+
+actual fun writeTextFile(path: String, text: String) {
+    runCatching {
+        val f = File(path)
+        f.parentFile?.mkdirs()
+        f.writeText(text)
+    }
+}
+
+actual fun appendTextFile(path: String, text: String) {
+    runCatching {
+        val f = File(path)
+        f.parentFile?.mkdirs()
+        f.appendText(text)
+    }
 }

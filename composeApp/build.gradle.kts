@@ -87,8 +87,8 @@ android {
         applicationId = "com.octojet.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.0.5"
+        versionCode = 10
+        versionName = "1.0.6"
     }
     packaging {
         resources {
@@ -168,4 +168,23 @@ tasks.register<JavaExec>("renderPreview") {
     if (System.getProperty("octojet.previewDir") != null) {
         systemProperty("octojet.previewDir", System.getProperty("octojet.previewDir"))
     }
+}
+
+tasks.register<JavaExec>("smokeTest") {
+    group = "verification"
+    dependsOn("desktopMainClasses")
+    val desktopMain = kotlin.jvm("desktop").compilations.getByName("main")
+    mainClass.set("com.octojet.app.SmokeMainKt")
+    classpath = desktopMain.output.allOutputs + desktopMain.runtimeDependencyFiles
+    environment("SMOKE_THREADS", System.getenv("SMOKE_THREADS") ?: "4")
+    environment("SMOKE_URL", System.getenv("SMOKE_URL") ?: "http://127.0.0.1:8899/file.bin")
+}
+
+tasks.register<JavaExec>("uiProgressTest") {
+    group = "verification"
+    dependsOn("desktopMainClasses")
+    val desktopMain = kotlin.jvm("desktop").compilations.getByName("main")
+    mainClass.set("com.octojet.app.UiProgressSmokeKt")
+    classpath = desktopMain.output.allOutputs + desktopMain.runtimeDependencyFiles
+    jvmArgs("-Djava.awt.headless=true")
 }

@@ -12,3 +12,7 @@ actual fun installOrOpenFile(path: String, isApk: Boolean): Boolean {
 
 actual fun hasInstallPermission(): Boolean = true
 actual fun openInstallPermissionSettings(): Boolean = false
+
+actual fun apkPackageName(path: String): String? = null
+actual fun isPackageInstalled(pkg: String): Boolean = false
+actual fun uninstallPackage(pkg: String): Boolean = false

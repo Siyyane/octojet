@@ -103,24 +103,80 @@ actual fun publishDownloadedFile(tempPath: String, displayName: String): String?
         return target.absolutePath
     }
     val collection = android.provider.MediaStore.Downloads.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    val values = android.content.ContentValues().apply {
-        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-        put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeTypeFor(displayName))
-        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/OctoJet/downloads")
-        put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+    val selection = "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${android.provider.MediaStore.MediaColumns.RELATIVE_PATH}=?"
+    val args = arrayOf(displayName, "Download/OctoJet/downloads/")
+    // 已有同名公开文件时原地覆盖；直接再 insert 会撞 MediaStore 的 UNIQUE 约束而发布失败
+    var existing: Uri? = null
+    runCatching {
+        resolver.query(collection, arrayOf(android.provider.MediaStore.MediaColumns._ID), selection, args, null)?.use { c ->
+            if (c.moveToFirst()) {
+                existing = android.content.ContentUris.withAppendedId(collection, c.getLong(0))
+            }
+        }
     }
-    val uri = resolver.insert(collection, values) ?: return null
+    val uri = existing ?: run {
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeTypeFor(displayName))
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/OctoJet/downloads")
+            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        resolver.insert(collection, values) ?: return null
+    }
     try {
-        resolver.openOutputStream(uri, "w")?.use { output -> source.inputStream().use { it.copyTo(output) } }
+        resolver.openOutputStream(uri, "wt")?.use { output -> source.inputStream().use { it.copyTo(output) } }
             ?: throw IllegalStateException("无法创建下载文件")
-        val ready = android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0) }
-        resolver.update(uri, ready, null, null)
+        if (existing == null) {
+            val ready = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, ready, null, null)
+        }
         uri.toString()
     } catch (e: Exception) {
-        runCatching { resolver.delete(uri, null, null) }
+        if (existing == null) runCatching { resolver.delete(uri, null, null) }
         throw e
     }
 }.onFailure { logToFile("[publish] failed: ${it.message}") }.getOrNull()
+
+actual fun listPublicDownloadedFiles(): List<PublicDownloadedFile> = runCatching {
+    val ctx = AppContextHolder.appContext
+    if (android.os.Build.VERSION.SDK_INT >= 29) {
+        val collection = android.provider.MediaStore.Downloads.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val out = mutableListOf<PublicDownloadedFile>()
+        val projection = arrayOf(
+            android.provider.MediaStore.MediaColumns._ID,
+            android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+            android.provider.MediaStore.MediaColumns.SIZE,
+            android.provider.MediaStore.MediaColumns.DATE_MODIFIED,
+        )
+        ctx.contentResolver.query(
+            collection,
+            projection,
+            "${android.provider.MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+            arrayOf("Download/OctoJet/downloads%"),
+            null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val name = c.getString(1) ?: continue
+                if (name.isBlank()) continue
+                val uri = android.content.ContentUris.withAppendedId(collection, c.getLong(0)).toString()
+                out += PublicDownloadedFile(
+                    filename = name,
+                    size = c.getLong(2),
+                    path = uri,
+                    modifiedAt = c.getLong(3) * 1000L,
+                )
+            }
+        }
+        out.sortedByDescending { it.modifiedAt }
+    } else {
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "OctoJet/downloads")
+        dir.listFiles()?.filter { it.isFile }?.map {
+            PublicDownloadedFile(it.name, it.length(), it.absolutePath, it.lastModified())
+        }?.sortedByDescending { it.modifiedAt } ?: emptyList()
+    }
+}.getOrDefault(emptyList())
 
 private fun mimeTypeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
     "apk" -> "application/vnd.android.package-archive"
@@ -130,8 +186,17 @@ private fun mimeTypeFor(name: String): String = when (name.substringAfterLast('.
     else -> "application/octet-stream"
 }
 
-actual fun createDownloadEngine(downloadDir: String, threads: () -> Int): DownloadEngine =
-    KtorDownloadEngine(downloadDir, threads)
+actual fun createDownloadEngine(downloadDir: String, threads: () -> Int): DownloadEngine {
+    val ctx = AppContextHolder.appContext
+    val storage = GopeedCore.storageDirFor(ctx.filesDir.absolutePath)
+    val port = GopeedCore.start(storage, downloadDir)
+    if (port != null && port > 0) {
+        logToFile("[gopeed] 内置核心已启动，本地端口 $port")
+        return GopeedDownloadEngine(downloadDir, threads)
+    }
+    logToFile("[gopeed] 内置核心启动失败（${GopeedCore.lastError ?: "未知原因"}），回退到旧引擎")
+    return KtorDownloadEngine(downloadDir, threads)
+}
 
 actual class DownloadFileSink actual constructor(path: String, append: Boolean) {
     private val file = File(path)
@@ -164,6 +229,15 @@ actual fun deleteFile(path: String) {
     }
 }
 
+actual fun copyFileTo(src: String, dest: String): Boolean = runCatching {
+    val s = File(src)
+    if (!s.isFile) return false
+    val d = File(dest)
+    d.parentFile?.mkdirs()
+    s.copyTo(d, overwrite = true)
+    d.length() > 0
+}.getOrDefault(false)
+
 /**
  * 日志目录：`Download/OctoJet/logs/`。
  *
@@ -188,28 +262,36 @@ actual fun publishLogToPublic(): String? = runCatching {
     val bytes = src.readBytes()
     val ctx = AppContextHolder.appContext
     if (android.os.Build.VERSION.SDK_INT >= 29) {
-        val collection = android.provider.MediaStore.Downloads.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val values = android.content.ContentValues().apply {
-            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "octojet.log")
-            // 别报 text/plain：系统会按 MIME 补 .txt，用户拿到的就是 octojet.log.txt
-            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, LogMime.of())
-            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/OctoJet/logs")
-            put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
-        }
         val resolver = ctx.contentResolver
-        // 同名文件先删再写，避免每次积一堆副本
+        val collection = android.provider.MediaStore.Downloads.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val selection = "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${android.provider.MediaStore.MediaColumns.RELATIVE_PATH}=?"
+        val args = arrayOf("octojet.log", "Download/OctoJet/logs/")
+        // 已有公开副本时原地覆盖，不再每次「删除 + 新建」产生文件事件
+        var existing: Uri? = null
         runCatching {
-            resolver.delete(
-                collection,
-                "${android.provider.MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${android.provider.MediaStore.MediaColumns.RELATIVE_PATH}=?",
-                arrayOf("octojet.log", "Download/OctoJet/logs/"),
-            )
+            resolver.query(collection, arrayOf(android.provider.MediaStore.MediaColumns._ID), selection, args, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    existing = android.content.ContentUris.withAppendedId(collection, c.getLong(0))
+                }
+            }
         }
-        val uri = resolver.insert(collection, values) ?: return null
-        resolver.openOutputStream(uri, "w")?.use { it.write(bytes) }
-        values.clear()
-        values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
+        val uri = existing ?: run {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "octojet.log")
+                // 别报 text/plain：系统会按 MIME 补 .txt，用户拿到的就是 octojet.log.txt
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, LogMime.of())
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/OctoJet/logs")
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            resolver.insert(collection, values) ?: return null
+        }
+        resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+        if (existing == null) {
+            val ready = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, ready, null, null)
+        }
         "/storage/emulated/0/Download/OctoJet/logs/octojet.log"
     } else {
         val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "OctoJet/logs")
@@ -256,47 +338,134 @@ private fun dateHeader(now: java.util.Date): String =
 private fun clockOf(now: java.util.Date): String =
     java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(now)
 
-/** 距上次同步公开副本的时间，避免每行日志都走一次 MediaStore */
+/** 距上次同步公开副本的时间，避免每批日志都走一次 MediaStore */
 private var lastPublishAt: Long = 0L
+
+// ── 日志聚合写入 ──
+// 原来每产生一行日志就 appendText 一次（主路径 + 私有兜底各一次），
+// 并且每 3 秒删除并重建公开的 octojet.log，下载轮询密集时磁盘写和 MediaStore 操作都很频繁。
+// 现在日志先攒在内存里，最多等 5 秒或攒够 16KB 再批量落盘一次；公开副本最多每分钟刷新一次。
+private const val LOG_FLUSH_INTERVAL_MS = 5_000L
+private const val LOG_FLUSH_BYTES = 16 * 1024
+private const val LOG_PUBLISH_INTERVAL_MS = 60_000L
+
+private val logBufferLock = Any()
+private val logFileLock = Any()
+private val logPending = StringBuilder()
+private var logFirstPendingAt = 0L
+private var logFlushScheduled = false
+private val logScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+    Thread(r, "octojet-log").apply { isDaemon = true }
+}
 
 actual fun logToFile(message: String) {
     runCatching {
-        val ctx = AppContextHolder.appContext
         val now = java.util.Date()
-        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(now)
-
         val (level, text) = LogFormat.body(message)
         val line = "${clockOf(now)} ${level.mark} $text"
-
-        // 主路径：应用外部目录下 OctoJet/logs/octojet.log
-        logDir()?.let { dir ->
-            val f = File(dir, "octojet.log")
-            val rotated = f.length() > 240 * 1024
-            if (rotated) f.delete()
-            val needHeader = rotated || day != lastDateHeader || !f.exists() || f.length() == 0L
-            if (needHeader) {
-                lastDateHeader = day
-                f.appendText("\n===== ${dateHeader(now)} =====\n")
+        var flushNow = false
+        var delayMs = 0L
+        synchronized(logBufferLock) {
+            if (logPending.isEmpty()) logFirstPendingAt = now.time
+            logPending.append(line).append('\n')
+            val elapsed = now.time - logFirstPendingAt
+            if (logPending.length >= LOG_FLUSH_BYTES || elapsed >= LOG_FLUSH_INTERVAL_MS) {
+                flushNow = true
+            } else if (!logFlushScheduled) {
+                logFlushScheduled = true
+                delayMs = LOG_FLUSH_INTERVAL_MS - elapsed
             }
-            f.appendText(line + "\n")
         }
-        // 兜底：应用内部私有目录，主路径不可写时也不丢日志
+        if (flushNow) {
+            flushLogFileNow()
+        } else if (delayMs > 0L) {
+            runCatching {
+                logScheduler.schedule(
+                    { flushLogFileNow() },
+                    delayMs.coerceAtLeast(1L),
+                    java.util.concurrent.TimeUnit.MILLISECONDS,
+                )
+            }
+        }
+    }
+}
+
+/** 立即把内存里的日志行刷到文件（崩溃前、退后台时调用）；平时由定时器/批量阈值触发 */
+fun flushLogFileNow() {
+    val batch = synchronized(logBufferLock) {
+        logFlushScheduled = false
+        if (logPending.isEmpty()) return
+        val s = logPending.toString()
+        logPending.setLength(0)
+        logFirstPendingAt = 0L
+        s
+    }
+    synchronized(logFileLock) {
+        runCatching { appendLogBatch(batch, java.util.Date()) }
+    }
+}
+
+private fun appendLogBatch(batch: String, now: java.util.Date) {
+    val ctx = AppContextHolder.appContext
+    val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(now)
+    val header = if (day != lastDateHeader) "\n===== ${dateHeader(now)} =====\n" else null
+
+    // 主路径：应用外部目录下 OctoJet/logs/octojet.log
+    var wrote = false
+    logDir()?.let { dir ->
+        wrote = runCatching {
+            val f = File(dir, "octojet.log")
+            val hadContent = f.exists() && f.length() > 0L
+            if (f.length() > 512 * 1024) f.delete()
+            val needHeader = header != null || !hadContent || !f.exists()
+            val sb = StringBuilder()
+            if (needHeader) sb.append(header ?: "\n===== ${dateHeader(now)} =====\n")
+            sb.append(batch)
+            f.appendText(sb.toString())
+            lastDateHeader = day
+        }.isSuccess
+    }
+    // 兜底：主路径不可写时才写应用内部私有目录，不再每次双写
+    if (!wrote) {
         runCatching {
             val internal = File(ctx.filesDir, "logs").apply { if (!exists()) mkdirs() }
             val f = File(internal, "octojet.log")
-            if (f.length() > 240 * 1024) f.delete()
-            val needHeader = day != lastDateHeader || !f.exists() || f.length() == 0L
-            if (needHeader) f.appendText("\n===== ${dateHeader(now)} =====\n")
-            f.appendText(line + "\n")
+            val hadContent = f.exists() && f.length() > 0L
+            if (f.length() > 512 * 1024) f.delete()
+            val needHeader = header != null || !hadContent || !f.exists()
+            val sb = StringBuilder()
+            if (needHeader) sb.append(header ?: "\n===== ${dateHeader(now)} =====\n")
+            sb.append(batch)
+            f.appendText(sb.toString())
+            lastDateHeader = day
         }
+    }
 
-        // 公开副本原来只在启动时同步一次，用户导出的日志永远缺最近这一段
-        // （排查下载卡死时最关键的就是那几行）。这里按 3 秒节流刷新一份，
-        // 既能让用户随时拿到最新日志，又不会每行都去敲 MediaStore。
-        val nowMs = System.currentTimeMillis()
-        if (nowMs - lastPublishAt > 3_000L) {
-            lastPublishAt = nowMs
-            runCatching { publishLogToPublic() }
-        }
+    // 公开副本按分钟节流刷新：既让用户能拿到近期日志，也不反复创建文件
+    val nowMs = System.currentTimeMillis()
+    if (nowMs - lastPublishAt > LOG_PUBLISH_INTERVAL_MS) {
+        lastPublishAt = nowMs
+        runCatching { publishLogToPublic() }
+    }
+}
+
+actual fun readTextFile(path: String): String = runCatching {
+    val f = File(path)
+    if (f.isFile) f.readText() else ""
+}.getOrDefault("")
+
+actual fun writeTextFile(path: String, text: String) {
+    runCatching {
+        val f = File(path)
+        f.parentFile?.mkdirs()
+        f.writeText(text)
+    }
+}
+
+actual fun appendTextFile(path: String, text: String) {
+    runCatching {
+        val f = File(path)
+        f.parentFile?.mkdirs()
+        f.appendText(text)
     }
 }

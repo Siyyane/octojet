@@ -23,6 +23,7 @@ class MainActivity : ComponentActivity() {
                     cause.stackTrace.take(20).forEach { sb.append("\n    at $it") }
                 }
                 logToFile(sb.toString())
+                com.octojet.app.platform.flushLogFileNow()
                 runCatching { com.octojet.app.platform.publishLogToPublic() }
             }
             prev?.uncaughtException(thread, throwable)
@@ -49,7 +50,14 @@ class MainActivity : ComponentActivity() {
         setContent { App() }
     }
 
+    override fun onStop() {
+        // 退后台前把缓冲里的日志刷盘，避免进程被回收时丢掉最后几行
+        com.octojet.app.platform.flushLogFileNow()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        com.octojet.app.platform.flushLogFileNow()
         if (com.octojet.app.platform.ActivityHolder.activity === this) {
             com.octojet.app.platform.ActivityHolder.activity = null
         }

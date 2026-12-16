@@ -33,6 +33,18 @@ data class NetLeg(
     val error: String = "",
 )
 
+
+/** 已发布到系统下载目录的文件记录（跨进程保留，供「已下载文件」界面展示与删除） */
+@Serializable
+data class SavedDownload(
+    val filename: String,
+    val size: Long = 0,
+    val publicPath: String = "",
+    val localPath: String = "",
+    val mirror: String = "",
+    val savedAt: Long = 0,
+)
+
 /** 下载任务 */
 data class DownloadTask(
     val id: String,
@@ -63,6 +75,11 @@ data class DownloadTask(
     /** 第几个源 / 共几个源 */
     val attempt: Int = 0,
     val totalAttempts: Int = 0,
+    /** 分段并发路数（0 = 单连接） */
+    val connections: Int = 0,
+    /** 分段总数 / 已完成段数 */
+    val segmentsTotal: Int = 0,
+    val segmentsDone: Int = 0,
     /** 本次下载走过的每一条网络路径（换源、分段、重定向都记一条），用于详情页复制 */
     val trails: List<NetLeg> = emptyList(),
 )
